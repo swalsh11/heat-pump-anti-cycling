@@ -127,7 +127,7 @@ class AntiShortCycle(hass.Hass):
         self._outdoor_was_risk = False
         self._last_warning_attrs: dict = {}
         self._status_lock = threading.Lock()
-        self._publish_status(note="started")
+        self._publish_status(note="Watching for short cycles - no decision yet")
 
         self.listen_state(self._freq_changed, ALTHERMA_SENSOR, attribute=FREQ_ATTR)
         self.run_every(self._monitor_tick, "now", MONITOR_INTERVAL_S)
@@ -278,18 +278,33 @@ class AntiShortCycle(hass.Hass):
     def _publish_status(self, **attrs):
         short_count = attrs.pop("short_count", None)
         state = str(short_count) if short_count is not None else "idle"
+
+        # AppDaemon's set_state() silently drops any attribute whose value
+        # is Python-falsy (False, 0.0, None) before sending to HA - confirmed
+        # by comparing against a direct REST call, which preserves them
+        # fine. Work around it by never handing it a bare falsy value for
+        # anything we actually want displayed.
         payload = {
             "friendly_name": "Anti Short-Cycle Guardian",
-            "dry_run": self.dry_run,
+            "dry_run": "true" if self.dry_run else "false",
             "rolling_window_hours": self.detector.rolling_window_hours,
             "short_run_threshold": self.detector.short_run_threshold,
-            "runs_in_window": len(self.detector.runs),
-            "current_offset": self.detector.offset,
+            "runs_in_window": len(self.detector.runs) or "0",
+            "current_offset": f"{self.detector.offset:.1f}",
             "last_adjustment": self.detector.last_adjustment.isoformat()
             if self.detector.last_adjustment
-            else None,
+            else "none yet",
             **attrs,
         }
+        # Same reasoning for anything the caller passes in: a bare False/0/None
+        # here would otherwise vanish the same way.
+        for key in ("room_gap_risk", "outdoor_temp_risk"):
+            if key in payload and not payload[key]:
+                payload[key] = "false" if payload[key] is False else "n/a (monitor off)"
+        if payload.get("room_gap_c") == 0:
+            payload["room_gap_c"] = "0.0"
+        if payload.get("outdoor_temp_c") == 0:
+            payload["outdoor_temp_c"] = "0.0"
         # Concurrent calls from _freq_changed (ESPAltherma-driven) and
         # _monitor_tick (independent 60s heartbeat) both write this same
         # entity - serialise so they can't race/corrupt each other.

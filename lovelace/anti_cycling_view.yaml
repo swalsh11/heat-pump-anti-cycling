@@ -11,62 +11,68 @@ badges: []
 cards:
   - type: entities
     title: Anti Short-Cycle Guardian
+    show_header_toggle: false
     entities:
       - entity: sensor.anti_short_cycle_guardian
         name: Short runs (3h window)
       - type: attribute
         entity: sensor.anti_short_cycle_guardian
         attribute: current_offset
-        name: Current offset
+        name: Current offset (°C)
         icon: mdi:thermometer-chevron-up
       - type: attribute
         entity: sensor.anti_short_cycle_guardian
         attribute: dry_run
-        name: Dry run
+        name: Dry run (true = logging only, not writing)
         icon: mdi:flask-outline
       - type: attribute
         entity: sensor.anti_short_cycle_guardian
         attribute: note
-        name: Last decision
+        name: Last decision / reason
         icon: mdi:text-box-outline
       - type: attribute
         entity: sensor.anti_short_cycle_guardian
         attribute: last_adjustment
-        name: Last adjustment
+        name: Last adjustment time
         icon: mdi:clock-outline
-      - entity: climate.altherma_leaving_water_offset
-        name: Leaving water offset (actuator)
+      - type: attribute
+        entity: climate.altherma_leaving_water_offset
+        attribute: temperature
+        name: Actuator target offset (°C)
+        icon: mdi:thermostat
       - entity: sensor.altherma_gateway_ratelimit_remaining_day
         name: Onecta calls remaining today
   - type: entities
-    title: Early-warning monitoring (observation only)
+    title: Early-Warning Monitoring
+    show_header_toggle: false
     entities:
       - entity: input_boolean.asc_monitor_room_gap
-        name: Monitor room gap
+        name: Monitor room gap (on/off)
       - type: attribute
         entity: sensor.anti_short_cycle_guardian
         attribute: room_gap_c
-        name: Room gap (room - setpoint)
+        name: Room gap, room minus setpoint (°C)
         icon: mdi:thermometer-lines
       - entity: input_boolean.asc_monitor_outdoor_temp
-        name: Monitor outdoor temp
+        name: Monitor outdoor temp (on/off)
       - type: attribute
         entity: sensor.anti_short_cycle_guardian
         attribute: outdoor_temp_c
-        name: Outdoor temp
+        name: Outdoor temp (°C)
         icon: mdi:thermometer
       - entity: input_boolean.asc_use_onecta_source
-        name: Use Onecta source (instead of ESPAltherma)
+        name: Source for both above - on = Onecta, off = ESPAltherma
   - type: history-graph
-    title: Short-cycle count & offset (7 Days)
+    title: Short-cycle count (7 Days)
     entities:
       - entity: sensor.anti_short_cycle_guardian
-        name: Short runs in window
+        name: Short runs in 3h window
     hours_to_show: 168
     refresh_interval: 0
   - type: markdown
     content: >
       Built by [heat-pump-anti-cycling](https://github.com/swalsh11/heat-pump-anti-cycling)
       — detects short-cycling live (ESPAltherma) and nudges the weather-comp
-      curve offset (Onecta) in bounded, cooldown-gated steps. See the repo
-      README for what each field means and the safety bounds.
+      curve offset (Onecta) in bounded, cooldown-gated steps. Still in
+      **dry run** until manually confirmed safe for your house - see the repo
+      README for what each field above means and the safety bounds.
