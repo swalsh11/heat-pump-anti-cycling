@@ -74,6 +74,14 @@ manually nudging a curve.
 It deliberately does **not** touch the room setpoint — see the design skill
 for why that doesn't address the actual mechanism.
 
+This project is a direct implementation of an idea proposed, but not built,
+in Leon Domoney et al.'s field-trial paper *"Optimizing Residential Air
+Source Heat Pump Performance: Insights from Generation, Emission and Load
+Matching"* (Comfort at the Extremes 2024 / CATE 2024): *"let the AWHP
+temporarily raise flow temp... to break a low-ΔT short-cycling loop."* See
+the benchmark section below for how this app's approach compares to that
+paper's own measured results.
+
 ## What you get
 
 | Entity | What it's for |
@@ -132,8 +140,8 @@ entities:
 |---|---|---|---|
 | Fixed minimum on/off timer (industry standard — e.g. Trane Symbio ~3-5 min, Mysa 5 min off, Bosch/Cielo configurable) | Blocks a restart for a fixed delay, regardless of whether the compressor is actually below its turndown floor | Not a fix for the mismatch, just a delay on it — can leave the room under-heated if demand was real | No — same delay every time, not demand-aware |
 | [EA Technology / DECC, *"The Effects of Cycling on Heat Pump Performance"*](https://assets.publishing.service.gov.uk/government/uploads/system/uploads/attachment_data/file/65695/7389-effects-cycling-heat-pump-performance.pdf) (R. Green, Project 46640, Nov 2012) | Design systems (buffer sizing, zone/TRV layout) to guarantee ≥6 min runs | **Measured**, fixed-speed-compressor ASHP, UK test house: COP ~1.3–2.2 on forced 2.2–4 min short runs vs ~2.1–2.9 on long runs at matched outdoor temperature (their Fig. 2.5) — recommends designing for a 6 min minimum run time as the point this penalty becomes acceptable | No — a static design target, not a live control loop |
-| Domoney 2024 CATE paper (right-sizing) — already cited in `heat-pump-design-skill` | Permanently match generator + emitter + load so cycling doesn't happen at all | PR (heat/elec) 1.85 → 5.02 (+171%) across their 3 stages — but that bundles resizing *and* better emitter ΔT, not an isolated cycling-only effect | N/A — one-time hardware/resizing fix, not a control algorithm |
-| *Same paper's own proposed (explicitly unimplemented) control idea* | "Let the AWHP temporarily raise flow temp... to break a low-ΔT short-cycling loop" | Not quantified — flagged by the authors as future work | Yes, in concept — **this is the exact mechanism this project implements** |
+| Leon Domoney et al., CATE 2024 (right-sizing) — already cited in `heat-pump-design-skill` | Permanently match generator + emitter + load so cycling doesn't happen at all | PR (heat/elec) 1.85 → 5.02 (+171%) across their 3 stages — but that bundles resizing *and* better emitter ΔT, not an isolated cycling-only effect | N/A — one-time hardware/resizing fix, not a control algorithm |
+| *Domoney et al.'s own proposed (explicitly unimplemented) control idea* | "Let the AWHP temporarily raise flow temp... to break a low-ΔT short-cycling loop" | Not quantified — flagged by the authors as future work | Yes, in concept — **this is the exact mechanism this project implements** |
 | **heat-pump-anti-cycling (this project)** | Detect short-cycling live, raise the flow-temp offset in small bounded steps, recover once quiet | Modelled ~5-12% seasonal SCOP gain on the reference house (Carnot-scaling cost model + Bagarella 2016 startup-penalty benefit model — see the design skill for derivation); not yet independently measured in production | **Yes** — rolling-window detection, cooldown-gated, automatic recovery |
 
 Two further figures are commonly cited in secondary sources (Sakellari et al.,
@@ -221,6 +229,18 @@ instead).
   kill-switch without touching code or restarting AppDaemon.
 - This only ever adjusts the weather-compensation curve offset, never the
   room setpoint or DHW settings.
+
+## References
+
+- Domoney, L., Kinnane, O., Khan, S.A., O'Donovan, A., Colclough, S., Lennon,
+  D., O'Sullivan, P. — *"Optimizing Residential Air Source Heat Pump
+  Performance: Insights from Generation, Emission and Load Matching,"*
+  Comfort at the Extremes 2024 (CATE 2024). The source of this project's core
+  idea — see "Why" above.
+- Green, R. — *"The Effects of Cycling on Heat Pump Performance,"* EA
+  Technology for DECC, Project 46640, November 2012.
+- Bagarella, G. et al. (2016) — compressor startup efficiency penalty, cited
+  in Domoney et al. above.
 
 ## License
 
