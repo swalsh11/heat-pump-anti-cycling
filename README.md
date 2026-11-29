@@ -6,13 +6,59 @@
 
 [![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=swalsh11&repository=heat-pump-anti-cycling&category=appdaemon)
 
-An AppDaemon app for Home Assistant that watches a Daikin Altherma heat pump
-for short-cycling live and nudges the weather-compensation curve (leaving-water
+**This is a [Home Assistant](https://www.home-assistant.io/) integration** —
+specifically an [AppDaemon](https://appdaemon.readthedocs.io/) app, installable
+through [HACS](https://hacs.xyz/). It watches a Daikin Altherma heat pump for
+short-cycling live and nudges the weather-compensation curve (leaving-water
 offset) to stop it — automatically, in safe, bounded, rate-limited steps.
 Companion to [heat-pump-design-skill](https://github.com/swalsh11/heat-pump-design-skill)
 — see its `heat-pump-design` folder for the ΔT-starvation mechanism this
 automates a fix for, and `heat-pump-monitoring` for the manual diagnosis
 method this app runs live instead of by hand.
+
+## Install
+
+**Prerequisite:** a working Home Assistant instance with the
+[AppDaemon add-on](https://github.com/hassio-addons/addon-appdaemon) already
+installed and running (this is an AppDaemon app, not a native HA integration
+you add via Settings → Devices & Services — AppDaemon is itself available as
+an HA add-on/HACS integration if you don't already run it).
+
+### Option A: HACS (recommended)
+
+1. HACS → the three-dot menu (top right) → **Custom repositories**.
+2. Add repository `https://github.com/swalsh11/heat-pump-anti-cycling`,
+   category **AppDaemon**. (Or click the "Open in HACS" badge above.)
+3. Find "Anti Short-Cycle Guardian" in HACS and click **Download**.
+4. Add the `anti_short_cycle:` block below to your AppDaemon `apps.yaml`
+   (full example in `apps.yaml.example` in this repo).
+5. Restart the AppDaemon add-on.
+
+### Option B: Manual
+
+1. Copy the `apps/anti_short_cycle/` folder (both `.py` files) into your
+   AppDaemon `apps/` directory.
+2. Merge `apps.yaml.example`'s `anti_short_cycle:` block into your own
+   `apps.yaml`.
+3. Restart AppDaemon.
+
+### Either way, before it'll do anything useful
+
+Confirm your installation exposes equivalent entities:
+- A sensor with `INV frequency 1 (rps)` and `I/U operation mode` attributes
+  (ESPAltherma's HA auto-discovery sensor, typically `sensor.althermasensors`).
+- A writable `climate.*` entity for the leaving-water/flow-temp offset (from
+  a Daikin Onecta-backed gateway integration).
+- Rename the `ALTHERMA_SENSOR` / `OFFSET_ENTITY` / `RATELIMIT_SENSOR`
+  constants at the top of `anti_short_cycle.py` to match your entity IDs if
+  they differ — this was built against a Daikin Altherma + ESPAltherma +
+  Onecta setup; a different brand needs equivalent entities swapped in.
+
+Then: watch the new `sensor.anti_short_cycle_guardian` entity and the
+AppDaemon log for a while with `dry_run: true` (the default — it changes
+nothing yet), tune per the backtest finding further down using
+`tests/replay.py` against your own data, and only once you agree with what
+it's been logging, set `dry_run: false`.
 
 ## Why
 
@@ -130,41 +176,6 @@ own normal should trigger an adjustment.
 
 ![short-cycling backtest](graphs/short_cycling_backtest.png)
 ![offset over time](graphs/offset_over_time.png)
-
-## Install
-
-### HACS (custom repository)
-
-1. HACS → the three-dot menu → **Custom repositories**.
-2. Add `https://github.com/swalsh11/heat-pump-anti-cycling`, category **AppDaemon**.
-3. Install, then add the `anti_short_cycle:` block below to your AppDaemon
-   `apps.yaml` (see `apps.yaml.example` in this repo).
-4. Restart the AppDaemon add-on.
-
-### Manual
-
-1. Copy `apps/anti_short_cycle/` (both `.py` files) into your AppDaemon
-   `apps/` directory.
-2. Merge `apps.yaml.example`'s `anti_short_cycle:` block into your own
-   `apps.yaml`.
-3. Restart AppDaemon.
-
-### Either way, before it'll do anything useful
-
-Confirm your installation exposes equivalent entities:
-- A sensor with `INV frequency 1 (rps)` and `I/U operation mode` attributes
-  (ESPAltherma's HA auto-discovery sensor, typically `sensor.althermasensors`).
-- A writable `climate.*` entity for the leaving-water/flow-temp offset (from
-  a Daikin Onecta-backed gateway integration).
-- Rename the `ALTHERMA_SENSOR` / `OFFSET_ENTITY` / `RATELIMIT_SENSOR`
-  constants at the top of `anti_short_cycle.py` to match your entity IDs if
-  they differ — this was built against a Daikin Altherma + ESPAltherma +
-  Onecta setup; a different brand needs equivalent entities swapped in.
-
-Then: watch `sensor.anti_short_cycle_guardian` and the AppDaemon log for a
-while with `dry_run: true` (the default), tune per the backtest finding
-above using `tests/replay.py` against your own data, and only once you agree
-with what it's been logging, set `dry_run: false`.
 
 ## Configuration (`apps.yaml.example`)
 
