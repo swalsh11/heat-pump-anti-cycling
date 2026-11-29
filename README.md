@@ -111,7 +111,7 @@ constant for the entire window, not just at the start — an earlier draft of
 this graph spliced two different regimes together without that check and
 gave a misleading picture; this one doesn't):
 
-![Healthy run vs short-cycling, power and flow/return temp, both verified single-regime](graphs/short_cycling_example.png)
+![Healthy run vs short-cycling, power, flow/return temp, and estimated COP, both verified single-regime](graphs/short_cycling_example.png)
 
 The healthy run (11.5°C outdoor, 285 min) holds ΔT(flow−return) at
 **5.2°C ± 0.6** the entire time — flow and return move together in a tight,
@@ -122,6 +122,15 @@ That's not just a power-draw pattern, it's the actual controller-shutdown
 mechanism: Domoney et al. found the compressor "can't sustain ΔT > ~2.5°C"
 before perceiving load met and switching off — this house's own data matches
 that almost exactly.
+
+The bottom row of each pair is an **estimated COP** (flow rate isn't logged
+historically — only flow/return temp — so this assumes a constant 10 L/min;
+the absolute number depends on that assumption, the ~2x gap and the
+collapse-to-near-zero at each shutoff don't). Healthy run: COP holds around
+**6.3** while running. Short-cycling: averages only **2.9** while running,
+and that's before counting the dead time between cycles that a
+compressor-on-only average doesn't capture — the true cycling-inclusive
+figure is worse again.
 
 This project is a direct implementation of an idea proposed, but not built,
 in Leon Domoney et al.'s field-trial paper *"Optimizing Residential Air
