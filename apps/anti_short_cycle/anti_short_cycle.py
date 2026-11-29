@@ -64,6 +64,8 @@ state this way doesn't consume Onecta's daily call budget - only writes
 
 from __future__ import annotations
 
+import threading
+
 import appdaemon.plugins.hass.hassapi as hass
 
 from core import ShortCycleDetector
@@ -124,6 +126,7 @@ class AntiShortCycle(hass.Hass):
         self._room_gap_was_risk = False
         self._outdoor_was_risk = False
         self._last_warning_attrs: dict = {}
+        self._status_lock = threading.Lock()
         self._publish_status(note="started")
 
         self.listen_state(self._freq_changed, ALTHERMA_SENSOR, attribute=FREQ_ATTR)
@@ -274,23 +277,27 @@ class AntiShortCycle(hass.Hass):
 
     def _publish_status(self, **attrs):
         short_count = attrs.pop("short_count", None)
-        state = short_count if short_count is not None else "idle"
-        self.set_state(
-            STATUS_SENSOR,
-            state=state,
-            attributes={
-                "friendly_name": "Anti Short-Cycle Guardian",
-                "dry_run": self.dry_run,
-                "rolling_window_hours": self.detector.rolling_window_hours,
-                "short_run_threshold": self.detector.short_run_threshold,
-                "runs_in_window": len(self.detector.runs),
-                "current_offset": self.detector.offset,
-                "last_adjustment": self.detector.last_adjustment.isoformat()
-                if self.detector.last_adjustment
-                else None,
-                **attrs,
-            },
-        )
+        state = str(short_count) if short_count is not None else "idle"
+        payload = {
+            "friendly_name": "Anti Short-Cycle Guardian",
+            "dry_run": self.dry_run,
+            "rolling_window_hours": self.detector.rolling_window_hours,
+            "short_run_threshold": self.detector.short_run_threshold,
+            "runs_in_window": len(self.detector.runs),
+            "current_offset": self.detector.offset,
+            "last_adjustment": self.detector.last_adjustment.isoformat()
+            if self.detector.last_adjustment
+            else None,
+            **attrs,
+        }
+        # Concurrent calls from _freq_changed (ESPAltherma-driven) and
+        # _monitor_tick (independent 60s heartbeat) both write this same
+        # entity - serialise so they can't race/corrupt each other.
+        with self._status_lock:
+            try:
+                self.set_state(STATUS_SENSOR, state=state, attributes=payload)
+            except Exception as exc:
+                self.log(f"_publish_status failed: {exc!r} payload={payload}", level="ERROR")
 
     @staticmethod
     def _safe_float(value):
