@@ -1,0 +1,18 @@
+anti_short_cycle:
+  module: anti_short_cycle
+  class: AntiShortCycle
+  # Safety: starts in dry_run - logs + sensor.anti_short_cycle_guardian show
+  # what it WOULD do, but no entity is ever written. Flip to false only once
+  # you've watched it in dry_run through a few real cycling episodes and agree
+  # with its calls.
+  dry_run: true
+  short_run_minutes: 5          # matches heatpump-cycling's existing "short" cutoff
+  rolling_window_hours: 3       # matches the 3-hour time-of-day bucketing in analyze.py
+  short_run_threshold: 4        # short runs in the window before nudging the curve
+  step_c: 1.0                   # offset step per adjustment (entity's own step)
+  max_offset_c: 5.0             # hard ceiling - entity itself allows up to +10C, kept conservative
+  min_offset_c: 0.0             # don't push the curve below where it already is
+  adjustment_cooldown_hours: 24 # minimum time between any two adjustments, either direction
+  recovery_quiet_hours: 48      # quiet period before stepping the offset back down again
+  ratelimit_floor: 20           # skip writes if Onecta's daily call budget is below this
+  # pause_entity: input_boolean.anti_short_cycle_enabled  # optional manual kill-switch

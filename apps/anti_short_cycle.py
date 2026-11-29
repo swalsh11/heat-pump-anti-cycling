@@ -1,0 +1,177 @@
+"""AppDaemon app: detect heat-pump short-cycling live and nudge the weather
+compensation curve (leaving-water-offset) to stop it, within safe bounds.
+
+Background / mechanism (see heat-pump-design / heat-pump-monitoring skills):
+short-cycling is almost always heat demand falling below the compressor's
+minimum modulated output, not a fault. Once at minimum turndown, the
+compressor still outputs more than the room needs at mild outdoor temps or a
+tight setback, so it switches off rather than modulating further down, then
+back on shortly after -> short run. Raising the leaving-water-offset (flow
+temp) at a given outdoor temp increases the *required* compressor lift for
+the same heat delivered, pushing it further from its minimum-Hz floor and
+smoothing modulation -- at a modest efficiency cost. This app only ever nudges
+that offset (never the room setpoint, which doesn't address the mechanism),
+in small bounded steps, rate-limited, and reverts the offset back down again
+once cycling settles so the efficiency cost doesn't become permanent.
+
+Detection/decision logic itself lives in core.py (ShortCycleDetector), shared
+with tests/replay.py so the same code path is what gets backtested against
+real recorder history - this file is just the live HA/AppDaemon wiring.
+
+Detector input: sensor.althermasensors attribute "INV frequency 1 (rps)" > 0
+is read as compressor-on (local, ESPAltherma via MQTT, no API rate limit).
+DHW cycles are excluded via the "I/U operation mode" attribute.
+
+Actuator: climate.altherma_leaving_water_offset (Onecta cloud gateway,
+rate-limited to ~200 calls/day -- see sensor.altherma_gateway_ratelimit_remaining_day).
+Writes are infrequent by design (cooldown-gated), so this is never a
+bottleneck in practice, but the app still checks the remaining-call budget
+before writing and skips (logging why) if it's low.
+
+Safety defaults: starts in dry_run (logs + exposes what it WOULD do, never
+calls the service) until explicitly turned off in apps.yaml.
+"""
+
+from __future__ import annotations
+
+import appdaemon.plugins.hass.hassapi as hass
+
+from core import ShortCycleDetector
+
+ALTHERMA_SENSOR = "sensor.althermasensors"
+OFFSET_ENTITY = "climate.altherma_leaving_water_offset"
+RATELIMIT_SENSOR = "sensor.altherma_gateway_ratelimit_remaining_day"
+
+FREQ_ATTR = "INV frequency 1 (rps)"
+MODE_ATTR = "I/U operation mode"
+OUTDOOR_ATTR = "Outdoor air temp."
+
+STATUS_SENSOR = "sensor.anti_short_cycle_guardian"
+
+
+class AntiShortCycle(hass.Hass):
+    def initialize(self):
+        cfg = self.args
+
+        self.dry_run: bool = bool(cfg.get("dry_run", True))
+        self.ratelimit_floor: int = int(cfg.get("ratelimit_floor", 20))
+        self.pause_entity: str | None = cfg.get("pause_entity")
+
+        self.detector = ShortCycleDetector(
+            short_run_minutes=float(cfg.get("short_run_minutes", 5)),
+            rolling_window_hours=float(cfg.get("rolling_window_hours", 3)),
+            short_run_threshold=int(cfg.get("short_run_threshold", 4)),
+            step_c=float(cfg.get("step_c", 1.0)),
+            max_offset_c=float(cfg.get("max_offset_c", 5.0)),
+            min_offset_c=float(cfg.get("min_offset_c", 0.0)),
+            adjustment_cooldown_hours=float(cfg.get("adjustment_cooldown_hours", 24)),
+            recovery_quiet_hours=float(cfg.get("recovery_quiet_hours", 48)),
+        )
+        starting_offset = self._safe_float(
+            self.get_state(OFFSET_ENTITY, attribute="temperature")
+        )
+        if starting_offset is not None:
+            self.detector.offset = starting_offset
+
+        self._applied_decisions = 0
+        self._publish_status(note="started")
+
+        self.listen_state(self._freq_changed, ALTHERMA_SENSOR, attribute=FREQ_ATTR)
+
+        self.log(
+            f"anti_short_cycle initialised: dry_run={self.dry_run} "
+            f"threshold={self.detector.short_run_threshold} short runs / "
+            f"{self.detector.rolling_window_hours}h window, "
+            f"step={self.detector.step_c}C, "
+            f"bounds=[{self.detector.min_offset_c},{self.detector.max_offset_c}]C, "
+            f"starting offset={self.detector.offset}C"
+        )
+
+    def _freq_changed(self, entity, attribute, old, new, kwargs):
+        try:
+            freq = float(new)
+        except (TypeError, ValueError):
+            return
+
+        now = self.get_now()
+        mode = self.get_state(ALTHERMA_SENSOR, attribute=MODE_ATTR)
+        outdoor = self._safe_float(self.get_state(ALTHERMA_SENSOR, attribute=OUTDOOR_ATTR))
+
+        if self.pause_entity and self.get_state(self.pause_entity) != "on":
+            # Still track runs while paused so the window is warm if re-enabled,
+            # just don't act on new decisions.
+            self.detector.on_freq_sample(now, freq, mode, outdoor)
+            self._publish_status(short_count=self.detector.short_count())
+            return
+
+        self.detector.on_freq_sample(now, freq, mode, outdoor)
+        self._publish_status(short_count=self.detector.short_count())
+
+        new_decisions = self.detector.decisions[self._applied_decisions:]
+        for decision in new_decisions:
+            self._apply_decision(decision)
+        self._applied_decisions = len(self.detector.decisions)
+
+    def _apply_decision(self, decision):
+        if self.dry_run:
+            self.log(
+                f"[DRY RUN] would set {OFFSET_ENTITY} offset "
+                f"{decision.from_offset}C -> {decision.to_offset}C - {decision.reason}"
+            )
+            self._publish_status(
+                short_count=decision.short_count,
+                would_adjust_to=decision.to_offset,
+                note=decision.reason,
+            )
+            return
+
+        remaining = self._safe_float(self.get_state(RATELIMIT_SENSOR))
+        if remaining is not None and remaining < self.ratelimit_floor:
+            self.log(
+                f"SKIPPING adjustment to {decision.to_offset}C offset: Onecta "
+                f"rate-limit budget low ({remaining} remaining) - {decision.reason}",
+                level="WARNING",
+            )
+            return
+
+        self.call_service(
+            "climate/set_temperature",
+            entity_id=OFFSET_ENTITY,
+            temperature=decision.to_offset,
+        )
+        self.log(
+            f"Set {OFFSET_ENTITY} offset "
+            f"{decision.from_offset}C -> {decision.to_offset}C - {decision.reason}"
+        )
+        self._publish_status(
+            short_count=decision.short_count,
+            adjusted_to=decision.to_offset,
+            note=decision.reason,
+        )
+
+    def _publish_status(self, **attrs):
+        short_count = attrs.pop("short_count", None)
+        state = short_count if short_count is not None else "idle"
+        self.set_state(
+            STATUS_SENSOR,
+            state=state,
+            attributes={
+                "friendly_name": "Anti Short-Cycle Guardian",
+                "dry_run": self.dry_run,
+                "rolling_window_hours": self.detector.rolling_window_hours,
+                "short_run_threshold": self.detector.short_run_threshold,
+                "runs_in_window": len(self.detector.runs),
+                "current_offset": self.detector.offset,
+                "last_adjustment": self.detector.last_adjustment.isoformat()
+                if self.detector.last_adjustment
+                else None,
+                **attrs,
+            },
+        )
+
+    @staticmethod
+    def _safe_float(value):
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return None
