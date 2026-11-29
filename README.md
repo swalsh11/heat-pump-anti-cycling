@@ -17,15 +17,34 @@ automates a fix for, and `heat-pump-monitoring` for the manual diagnosis
 method this app runs live instead of by hand.
 
 > **Hardware/integration scope**: built and tested specifically against a
-> **Daikin Altherma** heat pump, with **[ESPAltherma](https://github.com/raomin/ESPAltherma)**
-> (local register read — the primary detector signal) and the **Daikin Onecta**
-> cloud gateway integration (the actuator + the optional Onecta-only
-> monitoring path). It is not a generic multi-brand heat pump integration —
-> another brand/setup would need equivalent entities substituted in (see
-> "Either way, before it'll do anything useful" below), and the core
-> short-cycle detector specifically depends on ESPAltherma's local inverter-
-> frequency signal, which has no Onecta equivalent (see the benchmark
-> section's note on why Onecta alone can't drive detection).
+> **Daikin Altherma** heat pump, with **ESPAltherma** (local register read —
+> the primary detector signal) and the **Daikin Onecta** cloud gateway
+> integration (the actuator + the optional Onecta-only monitoring path). It
+> is not a generic multi-brand heat pump integration — another brand/setup
+> would need equivalent entities substituted in (see "Either way, before
+> it'll do anything useful" below), and the core short-cycle detector
+> specifically depends on ESPAltherma's local inverter-frequency signal,
+> which has no Onecta equivalent (see the benchmark section's note on why
+> Onecta alone can't drive detection).
+
+## Dependencies
+
+This app doesn't do any Daikin communication itself — it only reads/writes
+HA entities that these two integrations provide. Both must already be set up
+in Home Assistant before this app can do anything:
+
+- **[ESPAltherma](https://github.com/raomin/ESPAltherma)** ([swalsh11/ESPAltherma](https://github.com/swalsh11/ESPAltherma) fork,
+  [swalsh11/ESPAltherma-Template](https://github.com/swalsh11/ESPAltherma-Template)
+  for the HA sensor config) — ESP32/ESP8266 firmware reading the Altherma's
+  local serial port, publishing `sensor.althermasensors` via MQTT discovery.
+  Provides the compressor-frequency detector signal and (by default) the
+  room-gap/outdoor-temp monitoring signals.
+- **[daikin_onecta](https://github.com/jwillemsen/daikin_onecta)** (HACS
+  custom integration, cloud) — provides `climate.altherma_leaving_water_offset`
+  (the actuator), `sensor.altherma_gateway_ratelimit_remaining_day`, and the
+  Onecta-sourced equivalents for the monitoring signals
+  (`climate.altherma_room_temperature`, `sensor.altherma_climatecontrol_outdoor_temperature`)
+  used when `input_boolean.asc_use_onecta_source` is on.
 
 ## Install
 
