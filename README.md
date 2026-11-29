@@ -118,8 +118,14 @@ paper's own measured results.
 |---|---|
 | `sensor.anti_short_cycle_guardian` | Live status: short-run count in the current window, current offset, `dry_run` state, last decision + reason |
 
+A full Lovelace view (status card, monitoring card, 7-day history graph) is
+in [`lovelace/anti_cycling_view.yaml`](lovelace/anti_cycling_view.yaml) —
+paste it as a new dashboard view (Settings → Dashboards → your dashboard →
+"+ Add View" → "Edit in YAML"), or just the entities below for something
+minimal:
+
 ```yaml
-# example Lovelace card
+# minimal example Lovelace card
 type: entities
 title: Anti Short-Cycle Guardian
 entities:
