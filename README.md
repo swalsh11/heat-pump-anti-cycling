@@ -104,16 +104,18 @@ manually nudging a curve.
 It deliberately does **not** touch the room setpoint — see the design skill
 for why that doesn't address the actual mechanism.
 
-**What this actually looks like**, real power traces from the reference
-house, same night, same ~7-8°C outdoor temperature band:
+**What this actually looks like**, real power and flow/return-temp traces
+from the reference house, same night, same ~7-8°C outdoor temperature band:
 
-![Healthy continuous run vs short-cycling, same house same night](graphs/short_cycling_example.png)
+![Healthy continuous run vs short-cycling, power and flow/return temp, same house same night](graphs/short_cycling_example.png)
 
-A healthy run settles and modulates smoothly for hours. Short-cycling is a
-tight, repeating sawtooth — spiking above the compressor-on threshold then
-dropping to near-zero, over and over, every couple of minutes. Same house,
-same night, same outdoor temperature — the only difference is whether
-demand stayed above the compressor's minimum turndown.
+A healthy run settles and modulates smoothly for hours — power holds, flow
+and return temps move together as part of one long thermal trend.
+Short-cycling is a tight, repeating sawtooth — power spiking above the
+compressor-on threshold then dropping to near-zero every couple of minutes,
+and the flow temp itself rippling in lockstep rather than settling. Same
+house, same night, same outdoor temperature — the only difference is
+whether demand stayed above the compressor's minimum turndown.
 
 This project is a direct implementation of an idea proposed, but not built,
 in Leon Domoney et al.'s field-trial paper *"Optimizing Residential Air
