@@ -9,7 +9,10 @@
 An AppDaemon app for Home Assistant that watches a Daikin Altherma heat pump
 for short-cycling live and nudges the weather-compensation curve (leaving-water
 offset) to stop it — automatically, in safe, bounded, rate-limited steps.
-Companion to [heat-pump-design-skill](https://github.com/swalsh11/heat-pump-design-skill).
+Companion to [heat-pump-design-skill](https://github.com/swalsh11/heat-pump-design-skill)
+— see its `heat-pump-design` folder for the ΔT-starvation mechanism this
+automates a fix for, and `heat-pump-monitoring` for the manual diagnosis
+method this app runs live instead of by hand.
 
 ## Why
 
