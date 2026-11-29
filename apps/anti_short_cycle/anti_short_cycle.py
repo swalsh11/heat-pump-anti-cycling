@@ -30,6 +30,25 @@ before writing and skips (logging why) if it's low.
 
 Safety defaults: starts in dry_run (logs + exposes what it WOULD do, never
 calls the service) until explicitly turned off in apps.yaml.
+
+Early-warning monitoring (added 2026-11-29, OBSERVATION ONLY for now): logs
+two candidate leading indicators, each independently toggleable via its own
+input_boolean, so a week of real data can be gathered before deciding whether
+either should actually gate a decision. Neither affects dry_run/live
+behaviour or the actuator in any way yet - pure logging/sensor-attribute
+exposure:
+
+- **Room gap** (`room_temp - room_setpoint`): per live analysis of this
+  house's own data, short-run share rises from ~50% at/below setpoint to
+  ~75-85% once the room is 2C+ above it - a room already above target has
+  negligible real demand, which is the actual precursor to a short cycle.
+  Read from sensor.althermasensors ("Indoor ambient temp (R1T)" / "Room
+  Setpoint") - local, no rate limit, same entity already polled for
+  frequency/mode/outdoor.
+- **Outdoor temp band**: short-run share measured at 70-81% in the 8-16C
+  outdoor range vs ~30-40% below 5C - the classic ΔT-starvation mild-weather
+  signature. Already sampled every tick; this just adds an explicit
+  risk-band flag alongside the raw value.
 """
 
 from __future__ import annotations
@@ -45,6 +64,14 @@ RATELIMIT_SENSOR = "sensor.altherma_gateway_ratelimit_remaining_day"
 FREQ_ATTR = "INV frequency 1 (rps)"
 MODE_ATTR = "I/U operation mode"
 OUTDOOR_ATTR = "Outdoor air temp."
+ROOM_TEMP_ATTR = "Indoor ambient temp (R1T)"
+ROOM_SETPOINT_ATTR = "Room Setpoint"
+
+ROOM_GAP_MONITOR_ENTITY = "input_boolean.asc_monitor_room_gap"
+OUTDOOR_MONITOR_ENTITY = "input_boolean.asc_monitor_outdoor_temp"
+ROOM_GAP_RISK_C = 1.5       # room this far or more above setpoint = elevated risk, per measured data
+OUTDOOR_RISK_LOW_C = 8.0    # 8-16C band measured at 70-81% short-run share
+OUTDOOR_RISK_HIGH_C = 16.0
 
 STATUS_SENSOR = "sensor.anti_short_cycle_guardian"
 
@@ -74,6 +101,8 @@ class AntiShortCycle(hass.Hass):
             self.detector.offset = starting_offset
 
         self._applied_decisions = 0
+        self._room_gap_was_risk = False
+        self._outdoor_was_risk = False
         self._publish_status(note="started")
 
         self.listen_state(self._freq_changed, ALTHERMA_SENSOR, attribute=FREQ_ATTR)
@@ -96,21 +125,69 @@ class AntiShortCycle(hass.Hass):
         now = self.get_now()
         mode = self.get_state(ALTHERMA_SENSOR, attribute=MODE_ATTR)
         outdoor = self._safe_float(self.get_state(ALTHERMA_SENSOR, attribute=OUTDOOR_ATTR))
+        warning_attrs = self._sample_early_warnings()
 
         if self.pause_entity and self.get_state(self.pause_entity) != "on":
             # Still track runs while paused so the window is warm if re-enabled,
             # just don't act on new decisions.
             self.detector.on_freq_sample(now, freq, mode, outdoor)
-            self._publish_status(short_count=self.detector.short_count())
+            self._publish_status(short_count=self.detector.short_count(), **warning_attrs)
             return
 
         self.detector.on_freq_sample(now, freq, mode, outdoor)
-        self._publish_status(short_count=self.detector.short_count())
+        self._publish_status(short_count=self.detector.short_count(), **warning_attrs)
 
         new_decisions = self.detector.decisions[self._applied_decisions:]
         for decision in new_decisions:
             self._apply_decision(decision)
         self._applied_decisions = len(self.detector.decisions)
+
+    def _sample_early_warnings(self) -> dict:
+        """Observation-only: logs two candidate leading indicators, each
+        independently toggleable. Does not feed any decision yet - see the
+        module docstring. Returns attrs to merge into the status sensor."""
+        attrs = {}
+
+        if self.get_state(ROOM_GAP_MONITOR_ENTITY) == "on":
+            room_temp = self._safe_float(
+                self.get_state(ALTHERMA_SENSOR, attribute=ROOM_TEMP_ATTR)
+            )
+            setpoint = self._safe_float(
+                self.get_state(ALTHERMA_SENSOR, attribute=ROOM_SETPOINT_ATTR)
+            )
+            if room_temp is not None and setpoint is not None:
+                gap = round(room_temp - setpoint, 2)
+                is_risk = gap >= ROOM_GAP_RISK_C
+                attrs["room_gap_c"] = gap
+                attrs["room_gap_risk"] = is_risk
+                if is_risk and not self._room_gap_was_risk:
+                    self.log(
+                        f"[MONITOR] room gap entered risk zone: "
+                        f"room={room_temp}C setpoint={setpoint}C gap={gap}C "
+                        f"(>= {ROOM_GAP_RISK_C}C)"
+                    )
+                self._room_gap_was_risk = is_risk
+        else:
+            attrs["room_gap_risk"] = None
+
+        if self.get_state(OUTDOOR_MONITOR_ENTITY) == "on":
+            outdoor = self._safe_float(
+                self.get_state(ALTHERMA_SENSOR, attribute=OUTDOOR_ATTR)
+            )
+            if outdoor is not None:
+                is_risk = OUTDOOR_RISK_LOW_C <= outdoor <= OUTDOOR_RISK_HIGH_C
+                attrs["outdoor_temp_c"] = outdoor
+                attrs["outdoor_temp_risk"] = is_risk
+                if is_risk and not self._outdoor_was_risk:
+                    self.log(
+                        f"[MONITOR] outdoor temp entered risk band: "
+                        f"{outdoor}C (within [{OUTDOOR_RISK_LOW_C},{OUTDOOR_RISK_HIGH_C}]C)"
+                    )
+                self._outdoor_was_risk = is_risk
+        else:
+            attrs["outdoor_temp_risk"] = None
+
+        return attrs
 
     def _apply_decision(self, decision):
         if self.dry_run:

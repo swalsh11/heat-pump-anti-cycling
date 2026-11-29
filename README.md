@@ -109,6 +109,28 @@ entities:
     name: Last decision
 ```
 
+### Early-warning monitoring (observation only, added 2026-11-29)
+
+Two candidate *leading* indicators — signals that might predict a short run
+is about to happen, rather than counting completed ones after the fact — are
+now logged (not yet acted on) as extra attributes on
+`sensor.anti_short_cycle_guardian`, each independently switchable so they can
+be run for a trial period and reviewed before deciding whether either should
+actually gate a decision:
+
+| Attribute | Meaning | Switched by |
+|---|---|---|
+| `room_gap_c` / `room_gap_risk` | `room_temp - room_setpoint`; measured on this project's reference house at ~50% short-run share at/below setpoint, rising to ~75-85% once the room is 2°C+ above it (`room_gap_risk` flags ≥1.5°C) | `input_boolean.asc_monitor_room_gap` |
+| `outdoor_temp_c` / `outdoor_temp_risk` | measured at 70-81% short-run share in the 8-16°C outdoor band vs ~30-40% below 5°C — the classic mild-weather ΔT-starvation signature | `input_boolean.asc_monitor_outdoor_temp` |
+
+Create both as ordinary `input_boolean` helpers (Settings → Devices &
+Services → Helpers → "+ Add Helper" → Toggle) — name/entity ID them to match
+the constants in `anti_short_cycle.py` (`ROOM_GAP_MONITOR_ENTITY` /
+`OUTDOOR_MONITOR_ENTITY`) or edit those constants to match whatever you
+create. Turn either off to stop logging that signal entirely (its
+`_risk` attribute goes `null`); neither one writes anything or changes any
+decision yet — see the module docstring for the reasoning.
+
 ## How it works
 
 - **Detector** (`apps/anti_short_cycle/core.py` — `ShortCycleDetector`, no HA
