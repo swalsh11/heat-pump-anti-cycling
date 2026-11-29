@@ -62,6 +62,36 @@ cards:
         icon: mdi:thermometer
       - entity: input_boolean.asc_use_onecta_source
         name: Source for both above - on = Onecta, off = ESPAltherma
+  - type: entities
+    title: Advanced Configuration
+    show_header_toggle: false
+    entities:
+      - entity: input_number.asc_short_run_threshold
+        name: Short run threshold (runs in window)
+      - entity: input_number.asc_rolling_window_hours
+        name: Rolling window (hours)
+      - entity: input_number.asc_short_run_minutes
+        name: Short run cutoff (minutes)
+      - entity: input_number.asc_step_c
+        name: Offset step (°C)
+      - entity: input_number.asc_max_offset_c
+        name: Max offset (°C)
+      - entity: input_number.asc_min_offset_c
+        name: Min offset (°C)
+      - entity: input_number.asc_adjustment_cooldown_hours
+        name: Adjustment cooldown (hours)
+      - entity: input_number.asc_recovery_quiet_hours
+        name: Recovery quiet period (hours)
+      - entity: input_number.asc_ratelimit_floor
+        name: Onecta rate-limit floor (calls)
+      - type: section
+        label: Monitoring thresholds
+      - entity: input_number.asc_room_gap_risk_c
+        name: Room-gap risk threshold (°C)
+      - entity: input_number.asc_outdoor_risk_low_c
+        name: Outdoor risk band, low (°C)
+      - entity: input_number.asc_outdoor_risk_high_c
+        name: Outdoor risk band, high (°C)
   - type: history-graph
     title: Short-cycle count (7 Days)
     entities:

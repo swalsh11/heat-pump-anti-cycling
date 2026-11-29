@@ -13,6 +13,16 @@ anti_short_cycle:
   max_offset_c: 5.0             # hard ceiling - entity itself allows up to +10C, kept conservative
   min_offset_c: 0.0             # don't push the curve below where it already is
   adjustment_cooldown_hours: 24 # minimum time between any two adjustments, either direction
-  recovery_quiet_hours: 48      # quiet period before stepping the offset back down again
+  recovery_quiet_hours: 24      # quiet period before stepping the offset back down again -
+                                 # matches adjustment_cooldown_hours deliberately: the cooldown
+                                 # already prevents flip-flopping on its own, so there's no
+                                 # stability reason to make recovery wait longer than that
   ratelimit_floor: 20           # skip writes if Onecta's daily call budget is below this
   # pause_entity: input_boolean.anti_short_cycle_enabled  # optional manual kill-switch
+
+# Every value above (plus room_gap_risk_c/outdoor_risk_low_c/outdoor_risk_high_c,
+# hardcoded in anti_short_cycle.py otherwise) can be overridden LIVE, without an
+# AppDaemon restart, by creating a matching input_number helper - see the
+# "Advanced Configuration" card in lovelace/anti_cycling_view.yaml and the
+# README's "Live-adjustable setpoints" section for the full entity-ID list.
+# These apps.yaml values are just the fallback used when no such helper exists.

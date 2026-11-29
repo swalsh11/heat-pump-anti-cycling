@@ -104,6 +104,17 @@ manually nudging a curve.
 It deliberately does **not** touch the room setpoint — see the design skill
 for why that doesn't address the actual mechanism.
 
+**What this actually looks like**, real power traces from the reference
+house, same night, same ~7-8°C outdoor temperature band:
+
+![Healthy continuous run vs short-cycling, same house same night](graphs/short_cycling_example.png)
+
+A healthy run settles and modulates smoothly for hours. Short-cycling is a
+tight, repeating sawtooth — spiking above the compressor-on threshold then
+dropping to near-zero, over and over, every couple of minutes. Same house,
+same night, same outdoor temperature — the only difference is whether
+demand stayed above the compressor's minimum turndown.
+
 This project is a direct implementation of an idea proposed, but not built,
 in Leon Domoney et al.'s field-trial paper *"Optimizing Residential Air
 Source Heat Pump Performance: Insights from Generation, Emission and Load
@@ -267,9 +278,40 @@ own normal should trigger an adjustment.
 | `max_offset_c` | `5.0` | Hard ceiling (entity itself usually allows more — kept conservative) |
 | `min_offset_c` | `0.0` | Floor — won't push the curve below where it already is |
 | `adjustment_cooldown_hours` | `24` | Minimum time between any two adjustments, either direction |
-| `recovery_quiet_hours` | `48` | Quiet period required before stepping the offset back down |
+| `recovery_quiet_hours` | `24` | Quiet period required before stepping the offset back down — matches `adjustment_cooldown_hours` deliberately, see the code comment in `apps.yaml.example` |
 | `ratelimit_floor` | `20` | Skip writes if the cloud gateway's daily call budget is below this |
 | `pause_entity` | *(none)* | Optional `input_boolean` as a manual kill-switch |
+
+## Live-adjustable setpoints (no restart needed)
+
+Every value above, plus the two monitoring thresholds, can be changed **live**
+from a dashboard — create a matching `input_number` helper (Settings → Devices
+& Services → Helpers → "+ Add Helper" → Number) and the app picks up its
+current value every tick, no AppDaemon restart required. `apps.yaml` is only
+the fallback used when the matching helper doesn't exist.
+
+| Setting | `input_number` entity | Unit |
+|---|---|---|
+| `short_run_minutes` | `input_number.asc_short_run_minutes` | minutes |
+| `rolling_window_hours` | `input_number.asc_rolling_window_hours` | hours |
+| `short_run_threshold` | `input_number.asc_short_run_threshold` | count |
+| `step_c` | `input_number.asc_step_c` | °C |
+| `max_offset_c` | `input_number.asc_max_offset_c` | °C |
+| `min_offset_c` | `input_number.asc_min_offset_c` | °C |
+| `adjustment_cooldown_hours` | `input_number.asc_adjustment_cooldown_hours` | hours |
+| `recovery_quiet_hours` | `input_number.asc_recovery_quiet_hours` | hours |
+| `ratelimit_floor` | `input_number.asc_ratelimit_floor` | count |
+| room-gap risk threshold | `input_number.asc_room_gap_risk_c` | °C |
+| outdoor risk band, low | `input_number.asc_outdoor_risk_low_c` | °C |
+| outdoor risk band, high | `input_number.asc_outdoor_risk_high_c` | °C |
+
+The "Advanced Configuration" card in
+[`lovelace/anti_cycling_view.yaml`](lovelace/anti_cycling_view.yaml) gives
+sliders for all twelve. **Watch out**: a newly-created `input_number` helper
+in Home Assistant starts at its configured `min`, not any "initial" value you
+set in storage — explicitly set each one to the value you actually want
+(`input_number.set_value`) right after creating it, or the app will silently
+run with whatever the helper's floor happens to be.
 
 ## Test / backtest it yourself
 

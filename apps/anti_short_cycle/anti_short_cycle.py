@@ -83,9 +83,31 @@ ROOM_SETPOINT_ATTR = "Room Setpoint"
 ROOM_GAP_MONITOR_ENTITY = "input_boolean.asc_monitor_room_gap"
 OUTDOOR_MONITOR_ENTITY = "input_boolean.asc_monitor_outdoor_temp"
 ONECTA_SOURCE_ENTITY = "input_boolean.asc_use_onecta_source"
-ROOM_GAP_RISK_C = 1.5       # room this far or more above setpoint = elevated risk, per measured data
-OUTDOOR_RISK_LOW_C = 8.0    # 8-16C band measured at 70-81% short-run share
-OUTDOOR_RISK_HIGH_C = 16.0
+
+# Live-adjustable setpoints: each maps a config/instance-attribute name to an
+# optional input_number entity. If the entity exists, its current value wins
+# every tick (no restart needed to change it); if it doesn't exist, the
+# apps.yaml value (or hardcoded default below) is used instead. See the
+# "Advanced Configuration" Lovelace card for sliders on all of these.
+LIVE_CONFIG_ENTITIES = {
+    "short_run_minutes": "input_number.asc_short_run_minutes",
+    "rolling_window_hours": "input_number.asc_rolling_window_hours",
+    "short_run_threshold": "input_number.asc_short_run_threshold",
+    "step_c": "input_number.asc_step_c",
+    "max_offset_c": "input_number.asc_max_offset_c",
+    "min_offset_c": "input_number.asc_min_offset_c",
+    "adjustment_cooldown_hours": "input_number.asc_adjustment_cooldown_hours",
+    "recovery_quiet_hours": "input_number.asc_recovery_quiet_hours",
+    "ratelimit_floor": "input_number.asc_ratelimit_floor",
+    "room_gap_risk_c": "input_number.asc_room_gap_risk_c",
+    "outdoor_risk_low_c": "input_number.asc_outdoor_risk_low_c",
+    "outdoor_risk_high_c": "input_number.asc_outdoor_risk_high_c",
+}
+INT_FIELDS = {"short_run_threshold", "ratelimit_floor"}
+
+ROOM_GAP_RISK_C_DEFAULT = 1.5       # room this far or more above setpoint = elevated risk, per measured data
+OUTDOOR_RISK_LOW_C_DEFAULT = 8.0    # 8-16C band measured at 70-81% short-run share
+OUTDOOR_RISK_HIGH_C_DEFAULT = 16.0
 
 # Onecta-sourced equivalents, used instead of the ESPAltherma attributes
 # above when ONECTA_SOURCE_ENTITY is "on" - no ESPAltherma hardware required
@@ -122,6 +144,10 @@ class AntiShortCycle(hass.Hass):
         if starting_offset is not None:
             self.detector.offset = starting_offset
 
+        self.room_gap_risk_c = float(cfg.get("room_gap_risk_c", ROOM_GAP_RISK_C_DEFAULT))
+        self.outdoor_risk_low_c = float(cfg.get("outdoor_risk_low_c", OUTDOOR_RISK_LOW_C_DEFAULT))
+        self.outdoor_risk_high_c = float(cfg.get("outdoor_risk_high_c", OUTDOOR_RISK_HIGH_C_DEFAULT))
+
         self._applied_decisions = 0
         self._room_gap_was_risk = False
         self._outdoor_was_risk = False
@@ -141,7 +167,27 @@ class AntiShortCycle(hass.Hass):
             f"starting offset={self.detector.offset}C"
         )
 
+    def _sync_config_from_ha(self):
+        """Pull any live overrides from the input_number helpers in
+        LIVE_CONFIG_ENTITIES, so a setpoint can be changed from the
+        "Advanced Configuration" Lovelace card without an AppDaemon restart.
+        Falls back silently to the existing value (apps.yaml default, or
+        whatever was last set) if a helper doesn't exist or isn't numeric."""
+        for field, entity_id in LIVE_CONFIG_ENTITIES.items():
+            value = self._safe_float(self.get_state(entity_id))
+            if value is None:
+                continue
+            if field in INT_FIELDS:
+                value = int(value)
+            if field in ("room_gap_risk_c", "outdoor_risk_low_c", "outdoor_risk_high_c"):
+                setattr(self, field, value)
+            elif field == "ratelimit_floor":
+                self.ratelimit_floor = value
+            else:
+                setattr(self.detector, field, value)
+
     def _freq_changed(self, entity, attribute, old, new, kwargs):
+        self._sync_config_from_ha()
         try:
             freq = float(new)
         except (TypeError, ValueError):
@@ -171,6 +217,7 @@ class AntiShortCycle(hass.Hass):
         from the ESPAltherma-driven detector above so the room-gap/outdoor
         monitoring keeps working (Onecta-only mode) even without ESPAltherma.
         Observation-only - see module docstring."""
+        self._sync_config_from_ha()
         self._last_warning_attrs = self._sample_early_warnings()
         self._publish_status(
             short_count=self.detector.short_count(), **self._last_warning_attrs
@@ -201,7 +248,7 @@ class AntiShortCycle(hass.Hass):
                 )
             if room_temp is not None and setpoint is not None:
                 gap = round(room_temp - setpoint, 2)
-                is_risk = gap >= ROOM_GAP_RISK_C
+                is_risk = gap >= self.room_gap_risk_c
                 attrs["room_gap_c"] = gap
                 attrs["room_gap_risk"] = is_risk
                 if is_risk and not self._room_gap_was_risk:
@@ -209,7 +256,7 @@ class AntiShortCycle(hass.Hass):
                         f"[MONITOR] room gap entered risk zone "
                         f"({'onecta' if use_onecta else 'espaltherma'}): "
                         f"room={room_temp}C setpoint={setpoint}C gap={gap}C "
-                        f"(>= {ROOM_GAP_RISK_C}C)"
+                        f"(>= {self.room_gap_risk_c}C)"
                     )
                 self._room_gap_was_risk = is_risk
         else:
@@ -223,14 +270,14 @@ class AntiShortCycle(hass.Hass):
                     self.get_state(ALTHERMA_SENSOR, attribute=OUTDOOR_ATTR)
                 )
             if outdoor is not None:
-                is_risk = OUTDOOR_RISK_LOW_C <= outdoor <= OUTDOOR_RISK_HIGH_C
+                is_risk = self.outdoor_risk_low_c <= outdoor <= self.outdoor_risk_high_c
                 attrs["outdoor_temp_c"] = outdoor
                 attrs["outdoor_temp_risk"] = is_risk
                 if is_risk and not self._outdoor_was_risk:
                     self.log(
                         f"[MONITOR] outdoor temp entered risk band "
                         f"({'onecta' if use_onecta else 'espaltherma'}): "
-                        f"{outdoor}C (within [{OUTDOOR_RISK_LOW_C},{OUTDOOR_RISK_HIGH_C}]C)"
+                        f"{outdoor}C (within [{self.outdoor_risk_low_c},{self.outdoor_risk_high_c}]C)"
                     )
                 self._outdoor_was_risk = is_risk
         else:
