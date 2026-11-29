@@ -49,6 +49,17 @@ exposure:
   outdoor range vs ~30-40% below 5C - the classic ΔT-starvation mild-weather
   signature. Already sampled every tick; this just adds an explicit
   risk-band flag alongside the raw value.
+
+Both signals sample on their own 60s heartbeat (independent of the
+ESPAltherma-driven detector), and each can independently read from either
+ESPAltherma (local, default) or the Daikin Onecta cloud gateway, toggled by
+`input_boolean.asc_use_onecta_source`. This is the one part of the whole app
+that *can* run without ESPAltherma at all (see the benchmark section/README
+for why the core short-cycle detector itself still can't) - useful for
+someone who only has the Onecta integration and wants the room-gap/outdoor
+leading indicators without ESPAltherma hardware. Reading HA's cached entity
+state this way doesn't consume Onecta's daily call budget - only writes
+(the actuator) and the integration's own background polling do.
 """
 
 from __future__ import annotations
@@ -69,9 +80,18 @@ ROOM_SETPOINT_ATTR = "Room Setpoint"
 
 ROOM_GAP_MONITOR_ENTITY = "input_boolean.asc_monitor_room_gap"
 OUTDOOR_MONITOR_ENTITY = "input_boolean.asc_monitor_outdoor_temp"
+ONECTA_SOURCE_ENTITY = "input_boolean.asc_use_onecta_source"
 ROOM_GAP_RISK_C = 1.5       # room this far or more above setpoint = elevated risk, per measured data
 OUTDOOR_RISK_LOW_C = 8.0    # 8-16C band measured at 70-81% short-run share
 OUTDOOR_RISK_HIGH_C = 16.0
+
+# Onecta-sourced equivalents, used instead of the ESPAltherma attributes
+# above when ONECTA_SOURCE_ENTITY is "on" - no ESPAltherma hardware required
+# for this part. See module docstring.
+ONECTA_ROOM_CLIMATE = "climate.altherma_room_temperature"   # current_temperature + temperature (setpoint) attrs
+ONECTA_OUTDOOR_SENSOR = "sensor.altherma_climatecontrol_outdoor_temperature"  # state itself is the value
+
+MONITOR_INTERVAL_S = 60
 
 STATUS_SENSOR = "sensor.anti_short_cycle_guardian"
 
@@ -103,9 +123,11 @@ class AntiShortCycle(hass.Hass):
         self._applied_decisions = 0
         self._room_gap_was_risk = False
         self._outdoor_was_risk = False
+        self._last_warning_attrs: dict = {}
         self._publish_status(note="started")
 
         self.listen_state(self._freq_changed, ALTHERMA_SENSOR, attribute=FREQ_ATTR)
+        self.run_every(self._monitor_tick, "now", MONITOR_INTERVAL_S)
 
         self.log(
             f"anti_short_cycle initialised: dry_run={self.dry_run} "
@@ -125,36 +147,55 @@ class AntiShortCycle(hass.Hass):
         now = self.get_now()
         mode = self.get_state(ALTHERMA_SENSOR, attribute=MODE_ATTR)
         outdoor = self._safe_float(self.get_state(ALTHERMA_SENSOR, attribute=OUTDOOR_ATTR))
-        warning_attrs = self._sample_early_warnings()
 
         if self.pause_entity and self.get_state(self.pause_entity) != "on":
             # Still track runs while paused so the window is warm if re-enabled,
             # just don't act on new decisions.
             self.detector.on_freq_sample(now, freq, mode, outdoor)
-            self._publish_status(short_count=self.detector.short_count(), **warning_attrs)
+            self._publish_status(short_count=self.detector.short_count(), **self._last_warning_attrs)
             return
 
         self.detector.on_freq_sample(now, freq, mode, outdoor)
-        self._publish_status(short_count=self.detector.short_count(), **warning_attrs)
+        self._publish_status(short_count=self.detector.short_count(), **self._last_warning_attrs)
 
         new_decisions = self.detector.decisions[self._applied_decisions:]
         for decision in new_decisions:
             self._apply_decision(decision)
         self._applied_decisions = len(self.detector.decisions)
 
+    def _monitor_tick(self, kwargs):
+        """Independent 60s heartbeat for the early-warning signals - decoupled
+        from the ESPAltherma-driven detector above so the room-gap/outdoor
+        monitoring keeps working (Onecta-only mode) even without ESPAltherma.
+        Observation-only - see module docstring."""
+        self._last_warning_attrs = self._sample_early_warnings()
+        self._publish_status(
+            short_count=self.detector.short_count(), **self._last_warning_attrs
+        )
+
     def _sample_early_warnings(self) -> dict:
         """Observation-only: logs two candidate leading indicators, each
         independently toggleable. Does not feed any decision yet - see the
         module docstring. Returns attrs to merge into the status sensor."""
         attrs = {}
+        use_onecta = self.get_state(ONECTA_SOURCE_ENTITY) == "on"
+        attrs["onecta_source"] = use_onecta
 
         if self.get_state(ROOM_GAP_MONITOR_ENTITY) == "on":
-            room_temp = self._safe_float(
-                self.get_state(ALTHERMA_SENSOR, attribute=ROOM_TEMP_ATTR)
-            )
-            setpoint = self._safe_float(
-                self.get_state(ALTHERMA_SENSOR, attribute=ROOM_SETPOINT_ATTR)
-            )
+            if use_onecta:
+                room_temp = self._safe_float(
+                    self.get_state(ONECTA_ROOM_CLIMATE, attribute="current_temperature")
+                )
+                setpoint = self._safe_float(
+                    self.get_state(ONECTA_ROOM_CLIMATE, attribute="temperature")
+                )
+            else:
+                room_temp = self._safe_float(
+                    self.get_state(ALTHERMA_SENSOR, attribute=ROOM_TEMP_ATTR)
+                )
+                setpoint = self._safe_float(
+                    self.get_state(ALTHERMA_SENSOR, attribute=ROOM_SETPOINT_ATTR)
+                )
             if room_temp is not None and setpoint is not None:
                 gap = round(room_temp - setpoint, 2)
                 is_risk = gap >= ROOM_GAP_RISK_C
@@ -162,7 +203,8 @@ class AntiShortCycle(hass.Hass):
                 attrs["room_gap_risk"] = is_risk
                 if is_risk and not self._room_gap_was_risk:
                     self.log(
-                        f"[MONITOR] room gap entered risk zone: "
+                        f"[MONITOR] room gap entered risk zone "
+                        f"({'onecta' if use_onecta else 'espaltherma'}): "
                         f"room={room_temp}C setpoint={setpoint}C gap={gap}C "
                         f"(>= {ROOM_GAP_RISK_C}C)"
                     )
@@ -171,16 +213,20 @@ class AntiShortCycle(hass.Hass):
             attrs["room_gap_risk"] = None
 
         if self.get_state(OUTDOOR_MONITOR_ENTITY) == "on":
-            outdoor = self._safe_float(
-                self.get_state(ALTHERMA_SENSOR, attribute=OUTDOOR_ATTR)
-            )
+            if use_onecta:
+                outdoor = self._safe_float(self.get_state(ONECTA_OUTDOOR_SENSOR))
+            else:
+                outdoor = self._safe_float(
+                    self.get_state(ALTHERMA_SENSOR, attribute=OUTDOOR_ATTR)
+                )
             if outdoor is not None:
                 is_risk = OUTDOOR_RISK_LOW_C <= outdoor <= OUTDOOR_RISK_HIGH_C
                 attrs["outdoor_temp_c"] = outdoor
                 attrs["outdoor_temp_risk"] = is_risk
                 if is_risk and not self._outdoor_was_risk:
                     self.log(
-                        f"[MONITOR] outdoor temp entered risk band: "
+                        f"[MONITOR] outdoor temp entered risk band "
+                        f"({'onecta' if use_onecta else 'espaltherma'}): "
                         f"{outdoor}C (within [{OUTDOOR_RISK_LOW_C},{OUTDOOR_RISK_HIGH_C}]C)"
                     )
                 self._outdoor_was_risk = is_risk

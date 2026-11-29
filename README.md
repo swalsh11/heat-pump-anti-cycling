@@ -16,6 +16,17 @@ Companion to [heat-pump-design-skill](https://github.com/swalsh11/heat-pump-desi
 automates a fix for, and `heat-pump-monitoring` for the manual diagnosis
 method this app runs live instead of by hand.
 
+> **Hardware/integration scope**: built and tested specifically against a
+> **Daikin Altherma** heat pump, with **[ESPAltherma](https://github.com/raomin/ESPAltherma)**
+> (local register read — the primary detector signal) and the **Daikin Onecta**
+> cloud gateway integration (the actuator + the optional Onecta-only
+> monitoring path). It is not a generic multi-brand heat pump integration —
+> another brand/setup would need equivalent entities substituted in (see
+> "Either way, before it'll do anything useful" below), and the core
+> short-cycle detector specifically depends on ESPAltherma's local inverter-
+> frequency signal, which has no Onecta equivalent (see the benchmark
+> section's note on why Onecta alone can't drive detection).
+
 ## Install
 
 **Prerequisite:** a working Home Assistant instance with the
@@ -122,14 +133,26 @@ actually gate a decision:
 |---|---|---|
 | `room_gap_c` / `room_gap_risk` | `room_temp - room_setpoint`; measured on this project's reference house at ~50% short-run share at/below setpoint, rising to ~75-85% once the room is 2°C+ above it (`room_gap_risk` flags ≥1.5°C) | `input_boolean.asc_monitor_room_gap` |
 | `outdoor_temp_c` / `outdoor_temp_risk` | measured at 70-81% short-run share in the 8-16°C outdoor band vs ~30-40% below 5°C — the classic mild-weather ΔT-starvation signature | `input_boolean.asc_monitor_outdoor_temp` |
+| `onecta_source` | which source the two signals above are currently reading from — `false` = ESPAltherma (default), `true` = Onecta | `input_boolean.asc_use_onecta_source` |
 
-Create both as ordinary `input_boolean` helpers (Settings → Devices &
+Create all three as ordinary `input_boolean` helpers (Settings → Devices &
 Services → Helpers → "+ Add Helper" → Toggle) — name/entity ID them to match
 the constants in `anti_short_cycle.py` (`ROOM_GAP_MONITOR_ENTITY` /
-`OUTDOOR_MONITOR_ENTITY`) or edit those constants to match whatever you
-create. Turn either off to stop logging that signal entirely (its
-`_risk` attribute goes `null`); neither one writes anything or changes any
-decision yet — see the module docstring for the reasoning.
+`OUTDOOR_MONITOR_ENTITY` / `ONECTA_SOURCE_ENTITY`) or edit those constants to
+match whatever you create. Turn either monitor off to stop logging that
+signal entirely (its `_risk` attribute goes `null`); neither one writes
+anything or changes any decision yet — see the module docstring for the
+reasoning.
+
+**No ESPAltherma? Flip `asc_use_onecta_source` on** and these two signals
+switch to reading `climate.altherma_room_temperature` (current_temperature +
+temperature attrs) and `sensor.altherma_climatecontrol_outdoor_temperature`
+instead — both come from the Onecta gateway integration alone. This doesn't
+touch Onecta's daily call budget (reading HA's already-cached entity state
+isn't an extra API call), but it's still only these two *monitoring* signals
+that can run Onecta-only — the core short-cycle detector still needs
+ESPAltherma's local inverter-frequency reading, which has no Onecta
+equivalent (see the hardware/integration scope note up top).
 
 ## How it works
 
