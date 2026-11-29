@@ -105,17 +105,23 @@ It deliberately does **not** touch the room setpoint — see the design skill
 for why that doesn't address the actual mechanism.
 
 **What this actually looks like**, real power and flow/return-temp traces
-from the reference house, same night, same ~7-8°C outdoor temperature band:
+from the reference house. Both windows below are verified single-regime
+(the house's own internal operating-state flag and DHW flag confirmed
+constant for the entire window, not just at the start — an earlier draft of
+this graph spliced two different regimes together without that check and
+gave a misleading picture; this one doesn't):
 
-![Healthy continuous run vs short-cycling, power and flow/return temp, same house same night](graphs/short_cycling_example.png)
+![Healthy run vs short-cycling, power and flow/return temp, both verified single-regime](graphs/short_cycling_example.png)
 
-A healthy run settles and modulates smoothly for hours — power holds, flow
-and return temps move together as part of one long thermal trend.
-Short-cycling is a tight, repeating sawtooth — power spiking above the
-compressor-on threshold then dropping to near-zero every couple of minutes,
-and the flow temp itself rippling in lockstep rather than settling. Same
-house, same night, same outdoor temperature — the only difference is
-whether demand stayed above the compressor's minimum turndown.
+The healthy run (11.5°C outdoor, 285 min) holds ΔT(flow−return) at
+**5.2°C ± 0.6** the entire time — flow and return move together in a tight,
+stable band. The short-cycling example (34 consecutive runs, 6.5-14°C)
+averages only **2.4°C** ΔT while running and **collapses to ~0.5°C** each
+time it shuts off — flow spikes up, dives back down to meet return, repeat.
+That's not just a power-draw pattern, it's the actual controller-shutdown
+mechanism: Domoney et al. found the compressor "can't sustain ΔT > ~2.5°C"
+before perceiving load met and switching off — this house's own data matches
+that almost exactly.
 
 This project is a direct implementation of an idea proposed, but not built,
 in Leon Domoney et al.'s field-trial paper *"Optimizing Residential Air
