@@ -28,7 +28,7 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "apps"))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "apps" / "anti_short_cycle"))
 from core import ShortCycleDetector  # noqa: E402
 
 FEEDS = {"pw": 489807, "od": 532720, "dhw": 532710}

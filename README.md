@@ -1,10 +1,15 @@
-# heat-pump-anti-cycling
+# 🛡️ Anti Short-Cycle Guardian
+
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![hacs_badge](https://img.shields.io/badge/HACS-Default-orange.svg)](https://github.com/hacs/integration)
+[![AppDaemon](https://img.shields.io/badge/AppDaemon-app-41BDF5.svg)](https://appdaemon.readthedocs.io/)
+
+[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=swalsh11&repository=heat-pump-anti-cycling&category=appdaemon)
 
 An AppDaemon app for Home Assistant that watches a Daikin Altherma heat pump
-for short-cycling live and nudges the weather-compensation curve
-(leaving-water offset) to stop it — automatically, within safe, bounded,
-rate-limited steps. Built as a companion automation to
-[heat-pump-design-skill](https://github.com/swalsh11/heat-pump-design-skill).
+for short-cycling live and nudges the weather-compensation curve (leaving-water
+offset) to stop it — automatically, in safe, bounded, rate-limited steps.
+Companion to [heat-pump-design-skill](https://github.com/swalsh11/heat-pump-design-skill).
 
 ## Why
 
@@ -20,12 +25,41 @@ manually nudging a curve.
 It deliberately does **not** touch the room setpoint — see the design skill
 for why that doesn't address the actual mechanism.
 
+## What you get
+
+| Entity | What it's for |
+|---|---|
+| `sensor.anti_short_cycle_guardian` | Live status: short-run count in the current window, current offset, `dry_run` state, last decision + reason |
+
+```yaml
+# example Lovelace card
+type: entities
+title: Anti Short-Cycle Guardian
+entities:
+  - entity: sensor.anti_short_cycle_guardian
+    name: Short runs (3h window)
+  - type: attribute
+    entity: sensor.anti_short_cycle_guardian
+    attribute: current_offset
+    name: Current offset
+  - type: attribute
+    entity: sensor.anti_short_cycle_guardian
+    attribute: dry_run
+    name: Dry run
+  - type: attribute
+    entity: sensor.anti_short_cycle_guardian
+    attribute: note
+    name: Last decision
+```
+
 ## How it works
 
-- **Detector** (`apps/core.py` — `ShortCycleDetector`, no HA dependency):
-  tracks compressor-on/off runs, classifies "short" as ≤5 min (configurable),
-  excludes DHW cycles, and keeps a rolling-window count of short runs.
-- **Live wiring** (`apps/anti_short_cycle.py` — AppDaemon app):
+- **Detector** (`apps/anti_short_cycle/core.py` — `ShortCycleDetector`, no HA
+  dependency): tracks compressor-on/off runs, classifies "short" as ≤5 min
+  (configurable), excludes DHW cycles, and keeps a rolling-window count of
+  short runs.
+- **Live wiring** (`apps/anti_short_cycle/anti_short_cycle.py` — the AppDaemon
+  app):
   - Reads `sensor.althermasensors` (ESPAltherma via MQTT/local — no API rate
     limit) — specifically the `INV frequency 1 (rps)` attribute as the
     compressor-on signal, and `I/U operation mode` to exclude DHW.
@@ -37,7 +71,7 @@ for why that doesn't address the actual mechanism.
     cost of a raised curve doesn't become permanent.
   - **Starts in `dry_run: true`** — logs and exposes what it *would* do via
     `sensor.anti_short_cycle_guardian`, never writes the entity, until you
-    explicitly flip it off in `apps/apps.yaml`.
+    explicitly flip it off in your `apps.yaml`.
 - **Offline validation** (`tests/replay.py`): replays the exact same
   `core.ShortCycleDetector` logic against real historical data from emoncms,
   so you can see what it *would* have done on a known cycling episode before
@@ -66,38 +100,71 @@ own normal should trigger an adjustment.
 
 ## Install
 
-1. Copy `apps/core.py` and `apps/anti_short_cycle.py` into your AppDaemon
-   `apps/` directory (alongside your other apps), and merge `apps/apps.yaml`'s
-   `anti_short_cycle:` block into your `apps.yaml`.
-2. Confirm your installation exposes equivalent entities:
-   - A sensor with `INV frequency 1 (rps)` and `I/U operation mode`
-     attributes (ESPAltherma's HA auto-discovery sensor, typically
-     `sensor.althermasensors`).
-   - A writable `climate.*` entity for the leaving-water/flow-temp offset
-     (from a Daikin Onecta-backed gateway integration).
-   - Rename the `ALTHERMA_SENSOR` / `OFFSET_ENTITY` / `RATELIMIT_SENSOR`
-     constants at the top of `anti_short_cycle.py` to match your entity IDs
-     if they differ.
-3. Restart AppDaemon. Watch `sensor.anti_short_cycle_guardian` and the
-   AppDaemon log for a while with `dry_run: true` (the default).
-4. Tune `short_run_threshold` / `rolling_window_hours` per the backtest
-   finding above, using `tests/replay.py` against your own exported history.
-5. Only once you agree with what it's been logging, set `dry_run: false`.
+### HACS (custom repository)
+
+1. HACS → the three-dot menu → **Custom repositories**.
+2. Add `https://github.com/swalsh11/heat-pump-anti-cycling`, category **AppDaemon**.
+3. Install, then add the `anti_short_cycle:` block below to your AppDaemon
+   `apps.yaml` (see `apps.yaml.example` in this repo).
+4. Restart the AppDaemon add-on.
+
+### Manual
+
+1. Copy `apps/anti_short_cycle/` (both `.py` files) into your AppDaemon
+   `apps/` directory.
+2. Merge `apps.yaml.example`'s `anti_short_cycle:` block into your own
+   `apps.yaml`.
+3. Restart AppDaemon.
+
+### Either way, before it'll do anything useful
+
+Confirm your installation exposes equivalent entities:
+- A sensor with `INV frequency 1 (rps)` and `I/U operation mode` attributes
+  (ESPAltherma's HA auto-discovery sensor, typically `sensor.althermasensors`).
+- A writable `climate.*` entity for the leaving-water/flow-temp offset (from
+  a Daikin Onecta-backed gateway integration).
+- Rename the `ALTHERMA_SENSOR` / `OFFSET_ENTITY` / `RATELIMIT_SENSOR`
+  constants at the top of `anti_short_cycle.py` to match your entity IDs if
+  they differ — this was built against a Daikin Altherma + ESPAltherma +
+  Onecta setup; a different brand needs equivalent entities swapped in.
+
+Then: watch `sensor.anti_short_cycle_guardian` and the AppDaemon log for a
+while with `dry_run: true` (the default), tune per the backtest finding
+above using `tests/replay.py` against your own data, and only once you agree
+with what it's been logging, set `dry_run: false`.
+
+## Configuration (`apps.yaml.example`)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `dry_run` | `true` | Log/expose decisions only; never write the offset entity |
+| `short_run_minutes` | `5` | Runs at or under this length count as "short" |
+| `rolling_window_hours` | `3` | Window short runs are counted over |
+| `short_run_threshold` | `4` | Short runs in the window before raising the offset |
+| `step_c` | `1.0` | Offset change per adjustment |
+| `max_offset_c` | `5.0` | Hard ceiling (entity itself usually allows more — kept conservative) |
+| `min_offset_c` | `0.0` | Floor — won't push the curve below where it already is |
+| `adjustment_cooldown_hours` | `24` | Minimum time between any two adjustments, either direction |
+| `recovery_quiet_hours` | `48` | Quiet period required before stepping the offset back down |
+| `ratelimit_floor` | `20` | Skip writes if the cloud gateway's daily call budget is below this |
+| `pause_entity` | *(none)* | Optional `input_boolean` as a manual kill-switch |
 
 ## Test / backtest it yourself
 
 ```bash
+pip install -r requirements.txt
 cd tests
-EMONCMS_KEY=<your emoncms readkey> python3 replay.py 2026-11-13 2026-11-22
+python3 test_core.py                                    # synthetic unit tests
+EMONCMS_KEY=<your emoncms readkey> python3 replay.py 2026-11-13 2026-11-22   # real-data backtest
 ```
 
-Requires `matplotlib` (see `requirements.txt`). Expects the same emoncms feed
-layout as `~/heatpump-cycling` on the reference setup (`total_electric_Power`,
-`outdoor`, `DHW state`) — adjust the `FEEDS` dict in `tests/replay.py` for a
-different feed layout, or swap in HA recorder history if your installation
-actually retains attribute-level history for the equivalent sensor (this
-project's reference HA instance does not retain it for its ESPAltherma
-sensor, which is why the backtest uses emoncms instead).
+Expects the same emoncms feed layout as a typical heat-pump-cycling logging
+setup (`total_electric_Power`, `outdoor`, `DHW state`) — adjust the `FEEDS`
+dict in `tests/replay.py` for a different feed layout, or swap in HA recorder
+history if your installation retains attribute-level history for the
+equivalent sensor (the reference HA instance this was built against does not
+retain it for its ESPAltherma sensor, which is why the backtest uses emoncms
+instead).
 
 ## Safety notes
 
@@ -113,4 +180,4 @@ sensor, which is why the backtest uses emoncms instead).
 
 ## License
 
-MIT — see `LICENSE`.
+MIT — see [LICENSE](LICENSE).
