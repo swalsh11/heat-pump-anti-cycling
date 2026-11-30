@@ -16,19 +16,23 @@ on.
 |---|---|---|---|---|
 | A | **9 kW** | 2023-11-20 (monitoring starts) | 2024-01-26 | — |
 | B | **4.3 kW** | 2024-01-29 | ~2024-07-15 | 62 h data gap 01-26→01-29; p99 flow 42.1→26.6 L/min, p99 heat 14.9→9.9 kW, max heat 17.0→10.1 kW |
-| C | **6 kW** (EBLA06E3V3) | ~2024-07-21 | present | 142 h data gap 07-15→07-21 **only** — see caveat |
+| C | **6 kW** (EBLA06E3V3) | 2024-07-21 | present | 141 h outage 07-15 19:00 → 07-21 16:00, **confirmed by the owner as a late-July 2024 swap** |
 
 **The A→B boundary is solid**: a 62-hour outage followed by an unmistakable
 step down in every capacity signature.
 
-**The B→C boundary is inferred and weak.** No capacity signature distinguishes
-the 4.3 kW from the 6 kW — not peak heat output, not peak flow rate, not
-minimum modulated output (p02 of space-heating output sits at 1.25–2.2 kW
-across the whole of 2024-02 → 2026-11, varying with season rather than
-hardware). Those Altherma 3 M units share a chassis and compressor family, so
-this is unsurprising. The date rests entirely on a 142-hour data gap in July
-2024, during which the system would have been largely idle anyway. **Confirm
-against installation paperwork before citing it.**
+**The B→C boundary is confirmed by the owner** as a late-July 2024 swap,
+matching a 141-hour outage from 2024-07-15 19:00 to 2024-07-21 16:00 — the
+system came back up on 21 July, which is taken as era C's start.
+
+Worth recording that **no capacity signature distinguishes the 4.3 kW from the
+6 kW** — not peak heat output, not peak flow rate, and not minimum modulated
+output (p02 of space-heating output sits at 1.25–2.2 kW across the whole of
+2024-02 → 2026-11, varying with season rather than hardware). Those Altherma
+3 M units share a chassis and compressor family. Two consequences: the date had
+to come from the owner rather than the data, and the 1.7 kW of nameplate
+difference does not show up as a difference in what the machine can actually
+deliver or turn down to.
 
 ## Relationship to the published field trial
 
@@ -92,6 +96,126 @@ drives run length directly. Grouping individual days by space-heating energy:
 | 6 kW 2025 | 6 | 36.2 | **5.67** | 21.3 | 24.1 | 29.5% |
 | 6 kW 2026 | 3 | 39.0 | 4.37 | 17.3 | 28.2 | **10.0%** |
 
+## Definitive comparison: matched on outdoor temperature
+
+The load-matched tables above were a workaround for missing outdoor data. They
+are superseded by this, built from Home Assistant hourly statistics, which do
+cover all three eras. `sensor.inv_frequency_1_rps` — the live detector's exact
+input — is available hourly from 2023-02-21 to 2025-10-26.
+
+Hourly min/max cannot segment runs, but it gives a clean era-comparable
+cycling proxy: **an hour where compressor frequency min = 0 while max > 0 is
+an hour in which the compressor stopped.** "Cycled %" below is the share of
+*running* hours in which it stopped at least once. Space heating only (flow
+temp < 44 °C).
+
+| Outdoor | Era | Run hrs | Cycled % | Mean Hz | ΔT | COP | Flow max |
+|---|---|---|---|---|---|---|---|
+| −2 to 2 °C | 9 kW | 48 | 77.1% | 28.7 | 1.72 | 2.46 | 27.6 |
+| | 6 kW | 89 | 95.5% | 37.7 | 4.66 | 3.66 | 22.8 |
+| 2–5 °C | 9 kW | 163 | 85.3% | 19.2 | **0.99** | **1.53** | 30.0 |
+| | 4.3 kW | 52 | **50.0%** | 25.4 | 5.46 | 5.17 | 14.2 |
+| | 6 kW | 230 | 76.5% | 27.4 | 4.92 | **5.32** | 18.9 |
+| 5–8 °C | 9 kW | 328 | 97.9% | 13.9 | **0.22** | **1.14** | 30.6 |
+| | 4.3 kW | 211 | **61.6%** | 19.6 | 4.79 | 5.06 | 12.9 |
+| | 6 kW | 439 | 62.9% | 20.9 | 4.98 | **5.67** | 18.5 |
+| 8–11 °C | 9 kW | 538 | 96.3% | 11.4 | 0.63 | 1.50 | 30.6 |
+| | 4.3 kW | 258 | **62.4%** | 15.1 | 4.08 | 4.79 | 11.0 |
+| | 6 kW | 492 | 67.9% | 16.3 | 4.40 | **5.71** | 18.5 |
+| 11–15 °C | 9 kW | 313 | 92.0% | 7.9 | 0.75 | 1.73 | 30.6 |
+| | 4.3 kW | 339 | **74.6%** | 11.6 | 3.18 | 4.29 | 15.3 |
+| | 6 kW | 723 | 84.5% | 11.8 | 3.31 | **5.02** | 22.5 |
+
+### Correction: that table uses ESPAltherma, which changed with each unit
+
+The COP and ΔT columns above come from `sensor.cop` and R1T/R4T — all
+ESPAltherma, which reads **the heat pump's own sensors**. Those changed with
+every swap, so the table compares three different instruments. The
+compressor-frequency "cycled %" column is safe (min=0/max>0 is a
+zero-versus-nonzero test, immune to calibration), but the efficiency columns
+are not.
+
+No probe-calibration data exists for eras A or B at all: the bias measurement
+needs circulating-no-heat conditions with both chains logging sub-minute, and
+ESPAltherma only reached emoncms on 2025-10-30. **The 21% flow-rate gain error
+is a 6 kW-era figure only.** Hourly-mean flow ratios do suggest the
+ESPAltherma-vs-heat-meter relationship moved across eras (~1.03 → ~1.12 →
+~1.25), which is consistent with three different flow sensors.
+
+**So cross-era work must use the separate heat meter alone** — the one
+physically unchanged instrument. Its absolute calibration is open, but the
+comparison between eras is valid even when the absolute level is not.
+
+### Outdoor-matched, heat meter only — the authoritative version
+
+| Outdoor | Era | n | COP | ΔT | Flow L/min | Heat W |
+|---|---|---|---|---|---|---|
+| 3–6 °C | 9 kW | 26 | **2.21** | **1.95** | 16.9 | 2249 |
+| | 4.3 kW | 67 | 4.34 | 6.58 | 7.8 | 3761 |
+| | 6 kW | 390 | **4.58** | 6.21 | 8.6 | 4152 |
+| 6–9 °C | 9 kW | 43 | **3.11** | **1.60** | **30.5** | 3315 |
+| | 4.3 kW | 170 | 4.96 | 5.36 | 7.8 | 3324 |
+| | 6 kW | 948 | **5.19** | 5.17 | 8.4 | 3329 |
+| 9–12 °C | 9 kW | 73 | **3.58** | **1.65** | **35.7** | 3976 |
+| | 4.3 kW | 184 | 5.35 | 4.41 | 7.8 | 2627 |
+| | 6 kW | 1111 | **5.79** | 4.19 | 8.5 | 2802 |
+| 12–16 °C | 4.3 kW | 119 | 5.67 | 3.41 | 12.3 | 2504 |
+| | 6 kW | 418 | **6.51** | 3.25 | 17.6 | 3321 |
+
+Two figures change materially against the ESPAltherma version:
+
+- **The 9 kW's COP was 2.21–3.58, not ~1.1.** The ~1.1 figure is an artefact
+  of that unit's own flow sensor. The paper's PR 1.85 sits below even the
+  heat-meter reading. Absolute stage-1 efficiency should be treated as
+  uncertain; the direction and mechanism are what the data establishes.
+- **The 6 kW beats the 4.3 kW on COP in all four bands** (4.58/4.34,
+  5.19/4.96, 5.79/5.35, 6.51/5.67) on the unchanged instrument. That result
+  now stands on firmer ground than the load-matched attempt.
+
+### The 9 kW's pathology is visible in one column
+
+**ΔT of 1.60–1.95 K at 30.5–35.7 L/min** on the heat meter (0.22–0.99 K on
+ESPAltherma). That is the ΔT-starvation mechanism
+caught in the act: gross overpumping collapsed the temperature difference, the
+controller read flow/return ΔT as "load met" and shut down, and 92–98% of
+running hours contained a stop. The 4.3 kW and 6 kW both run ΔT 3.2–5.5 K at
+11–23 L/min and cycle far less.
+
+Note the pump setting, not just the capacity: on the heat meter the 9 kW moved
+**30.5–35.7 L/min** through the very emitters where both later units run at
+**7.8 L/min** — four times the flow. Part of stage 1's failure was a pump
+running far too fast for the emitters it was feeding, and that alone collapses
+ΔT. When diagnosing suspected oversizing, check flow rate against emitter
+capacity before blaming the compressor.
+
+### The 4.3 kW vs 6 kW trade-off
+
+Unlike the earlier load-matched attempt, which was inconclusive, this is
+consistent and points both ways:
+
+- **The 4.3 kW cycles less, in every band** — 50.0% vs 76.5%, 61.6% vs 62.9%,
+  62.4% vs 67.9%, 74.6% vs 84.5%. Right-sizing does reduce cycling, as
+  expected.
+- **The 6 kW has a higher COP, in every band** — 5.32 vs 5.17, 5.67 vs 5.06,
+  5.71 vs 4.79, 5.02 vs 4.29.
+
+So the 6 kW is not simply "too big": it cycles more and is more efficient while
+doing it. Plausible contributors are a larger heat exchanger relative to duty,
+different pump settings (18–23 vs 11–15 L/min), and two more years of
+commissioning refinement. This is a genuine trade, not a regression, and it
+retires the earlier claim that the 6 kW was a step backwards.
+
+### Caveat on the 9 kW's COP
+
+Of the three eras, the 9 kW's efficiency numbers are the least trustworthy.
+`sensor.cop` is derived from flow × ΔT, and at ΔT 0.22 K a 0.1 K probe
+differential bias — the figure measured in
+[the calibration analysis](https://github.com/swalsh11/heat-pump-foresight/blob/main/docs/calibration.md)
+— is a ~45% error in heat output. The direction is independently corroborated
+by the paper's PR 1.85 for stage 1, and the physical story (ΔT collapse,
+near-continuous cycling, 30 L/min) is unambiguous. But treat "COP 1.14" as
+"COP somewhere near 1–2", not as a precise figure.
+
 ## Conclusions
 
 **1. The 9 kW → 4.3 kW downsizing was transformative, and this independently
@@ -138,10 +262,20 @@ re-measured 4.79–4.97) and the direction of every effect agrees.
 
 ## Method notes and limits
 
-- The outdoor-temperature feed only begins **2025-10-31** and the DHW state
-  flag **2025-10-30**, so neither is available for eras A or B. Outdoor
-  temperature is substituted by daily space-heating energy as a load proxy,
-  and DHW is classified by flow temperature ≥ 44 °C.
+- **emoncms** carries no outdoor temperature or DHW state before 2025-10-30:
+  its original chain (feeds 489802-489807, from 2023-11-20, at 10-second
+  resolution) is heat meter and electricity only, and every ESPAltherma feed
+  was added in October 2025. The load-matched tables above were therefore built
+  with daily space-heating energy as an outdoor-temperature proxy, and DHW
+  classified by flow temperature ≥ 44 °C.
+- **Home Assistant long-term statistics do go back to 2023-02-21**, and cover
+  all three eras: `sensor.outdoor_air_temp` (17,518 hourly rows from
+  2023-11-16), `sensor.cop`, `sensor.flow_sensor_l_min`,
+  `sensor.dhw_temperature_r5t` and `sensor.target_delta_t_heating`. These are
+  hourly mean/min/max, which is enough to match eras on outdoor temperature
+  but not to segment runs. Combined with emoncms's 10-second power history,
+  that makes a properly outdoor-matched comparison possible; the load-matched
+  tables above are the earlier, weaker version and are retained for continuity.
 - All heat figures come from the separate heat meter, which is the more likely
   accurate of the two flow measurements but is not proven so — see
   [the calibration analysis](https://github.com/swalsh11/heat-pump-foresight/blob/main/docs/calibration.md).
