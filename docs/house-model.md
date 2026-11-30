@@ -1,5 +1,12 @@
 # The reference house: measured thermal model
 
+> **Caveat before any number below is used.** `UA`, and therefore `C` and the
+> oversize factor, are derived from the unit's own heat meter, which is
+> computed from ESPAltherma flow-rate and ΔT registers and has **not** been
+> independently verified — see [REVIEW.md](../REVIEW.md) finding 15. The time
+> constant `τ` and all run-length/cycling statistics do not depend on it and
+> are unaffected.
+
 Everything here is measured from the reference installation's own emoncms
 history (45 days, 2026-10-16 → 2026-11-30, 5-minute resolution), not taken
 from a design document. It exists because the anti-cycling algorithm's whole

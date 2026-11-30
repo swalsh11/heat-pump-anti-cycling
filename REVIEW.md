@@ -390,6 +390,70 @@ bounds**, and finding 11 (cost/benefit never closed) is now the most
 commercially important open item: a 2.6× oversized unit on a 97 W/K house may
 simply have a cycling floor that no curve adjustment can reach.
 
+## 15. Every efficiency number here rests on an unverified heat meter — UNVERIFIED, HIGH IMPACT
+
+Prompted by a third-party case study (Danny V Solar, *"I Used AI To Fix My
+Heat Pump"*, 2026) in which a Samsung ASHP's own controller was found to
+under-report ΔT by roughly 3.5 K against 6.0 K measured with an infrared
+thermometer on the bare pipework — a ~60% under-reporting of heat output,
+which moved the owner's apparent COP from 2.2 to ~3.5. The error was not in
+the arithmetic; it was in the temperature sensors feeding it.
+
+This project is exposed to exactly the same failure mode, and has done nothing
+to rule it out. Verified by inspection:
+
+```
+sensor.flow_rate         15.0 L/min   (ESPAltherma "Flow sensor (l/min)")
+sensor.delta_t            3.0 K       (flow_temp - return_temp)
+15/60 x 4180 x 3.0   =   3135 W
+sensor.heat_output_watts 3130 W       <- matches to 0.2%
+```
+
+So heat output is **computed** as flow-rate × ΔT × specific heat, from
+ESPAltherma's own registers. It is not an independent measurement. The
+arithmetic is right; the inputs are unaudited. And **finding 2b has already
+established that this entity produces demonstrably wrong readings** — three in
+a single session, including the `Target delta T heating` register this review
+originally built a whole (retracted) finding on.
+
+What depends on this number:
+
+| Quantity | Value | Depends on heat meter? |
+|---|---|---|
+| Space-heating COP | 6.18 (2026-11-30) | **yes, directly** |
+| `sensor.daily_scop` | 5.22 | **yes, directly** |
+| Heat loss coefficient UA | 97 W/K | **yes** — fitted from daily heat delivered |
+| Thermal capacity C | 6.5 kWh/K | **yes** — C = τ·UA |
+| Oversize factor | 2.6× | **yes** — via UA |
+| Time constant τ | ~67 h | **no** — free-running cooling, no heat input |
+| Minimum modulation floor | ~250–400 W electrical | **no** — electrical side |
+| Run lengths / cycling counts | all of them | **no** — frequency and power only |
+
+τ and the cycling statistics are safe. **Everything describing efficiency or
+house heat loss is provisional**, and if the metering is off by anything like
+the margin in the case study, finding 14's "2.6× oversized" conclusion moves
+substantially — a 60% under-read would put UA near 155 W/K and the oversize
+factor near 1.6×, which is a different building and a different argument.
+
+Two aggravating factors specific to this installation:
+
+1. **ΔT is small, so the relative error is large.** Measured ΔT during space
+   heating on 2026-11-30 ran 2–3.5 K. A plausible ±0.5 K sensor error is a
+   15–25% heat error at ΔT 3, against ~8% at ΔT 6. This is a statement about
+   *measurement fragility only* — it is emphatically **not** an argument for
+   widening ΔT, which finding 2 retracted on sound physics.
+2. **The flow rate is also an ESPAltherma register**, equally unaudited, and it
+   enters the result linearly.
+
+**Recommended check**, mirroring the case study's method and cheap to do:
+peel back the lagging at the flow and return pipes near the unit, measure both
+with an IR thermometer or a clamp-on probe at matched positions while the
+compressor is running steadily, and compare against `sensor.flow_temp` /
+`sensor.return_temp`. Independently, verify the 15 L/min flow reading — at a
+known steady heat output the two must reconcile. Until that is done, every
+efficiency figure in this repository should be read as "as reported by the
+unit", not "measured".
+
 ## 12. Minor
 
 - `min_offset_c` / `max_offset_c` are read live from sliders with no
