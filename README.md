@@ -10,9 +10,19 @@
 [AppDaemon](https://appdaemon.readthedocs.io/) app, installable through [HACS](https://hacs.xyz/).
 It watches a Daikin Altherma heat pump for short-cycling live and nudges the weather-compensation
 curve (leaving-water offset) to stop it — automatically, in safe, bounded, rate-limited steps.
-Companion to [heat-pump-design-skill](https://github.com/swalsh11/heat-pump-design-skill) — see its
-`heat-pump-design` folder for the ΔT-starvation mechanism this automates a fix for, and
-`heat-pump-monitoring` for the manual diagnosis method this app runs live instead of by hand.
+## Related projects
+
+- **[heat-pump-foresight](https://github.com/swalsh11/heat-pump-foresight)** — the
+  predictive successor (**planning stage, no code yet**). Rather than reacting to cycling
+  after it happens, it schedules heating and hot water 24–48 h ahead from a measured
+  thermal model plus weather and price forecasts. It exists because measuring this house
+  for the review below showed scheduling has more leverage than curve-nudging: see
+  [finding 14](REVIEW.md) and [docs/house-model.md](docs/house-model.md). Its
+  [docs/calibration.md](https://github.com/swalsh11/heat-pump-foresight/blob/main/docs/calibration.md)
+  holds the probe-bias correction **both** projects depend on.
+- **[heat-pump-design-skill](https://github.com/swalsh11/heat-pump-design-skill)** — see its
+  `heat-pump-design` folder for the ΔT-starvation mechanism this automates a fix for, and
+  `heat-pump-monitoring` for the manual diagnosis method this app runs live instead of by hand.
 
 > **Hardware/integration scope**: built and tested specifically against a **Daikin Altherma** heat
 > pump, with **ESPAltherma** (local register read — the primary detector signal) and the **Daikin

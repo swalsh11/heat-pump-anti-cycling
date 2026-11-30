@@ -445,6 +445,57 @@ Two aggravating factors specific to this installation:
 2. **The flow rate is also an ESPAltherma register**, equally unaudited, and it
    enters the result linearly.
 
+### Partially narrowed 2026-11-30: the two loggers are not independent, but the bias is now measured
+
+Two things were checked in response to this finding.
+
+**1. emoncms and ESPAltherma are the same measurement, not two.** The
+assumption that having both allows a cross-check does not hold. Sampling both
+simultaneously every 20 s:
+
+```
+    t |     ESPAltherma ft/rt/dT |       emoncms ft/rt/dT | diff dT
+    0 |   31.80   26.90    4.90 |   31.90   27.00    4.90 |   -0.00
+   20 |   31.80   26.90    4.90 |   31.80   26.90    4.90 |   +0.00
+   40 |   30.50   26.90    3.60 |   30.50   26.90    3.60 |   +0.00
+   60 |   31.30   26.90    4.40 |   30.50   26.90    3.60 |   -0.80   <- one-sample lag
+   80 |   31.30   26.90    4.40 |   31.30   26.90    4.40 |   +0.00
+  100 |   32.10   26.90    5.20 |   32.10   26.90    5.20 |   +0.00
+  120 |   30.80   26.90    3.90 |   32.10   26.90    5.20 |   +1.30   <- one-sample lag
+```
+
+Four of seven samples match to 0.01 K and the three that do not are emoncms
+showing ESPAltherma's *previous* value before catching up. `sensor.flow_temp`
+is ESPAltherma's `Outlet PHE(R1T)` and `sensor.return_temp` is its
+`Inlet temperature(R4T)`; emoncms is downstream of the same registers. One
+sensor chain, two archives. Comparing them validates the pipeline, not the
+measurement.
+
+**2. The differential bias has been measured, without instruments.** When the
+circulation pump runs with the compressor off, no heat is being added, so flow
+and return must converge — any residual ΔT is the differential bias. Selecting
+samples with 20 W < total draw < 90 W (pump only), DHW inactive, and ≥3
+consecutive samples so the loop equalises:
+
+| Window | Samples | Mean ΔT | Median ΔT | p25 | p75 |
+|---|---|---|---|---|---|
+| 45 days @ 300 s | 938 | +0.140 K | **+0.100 K** | +0.10 | +0.10 |
+| 2026-11-30 @ 60 s | 9 | +0.178 K | +0.200 K | +0.10 | +0.20 |
+
+The flow probe reads **~0.10–0.14 K high relative to the return probe**, tightly
+enough (p25 = p75 over 938 samples) to be systematic. At a working ΔT of 3.3 K
+that means heat output is **over-reported by ~3–4%** — the opposite sign to the
+case study, and small.
+
+**This narrows the finding; it does not close it.** The pump-only method is
+blind to the three error sources capable of a large error: flow-rate error
+(linear and wholly unverified), load-dependent probe contact error (invisible
+at equilibrium, and precisely the mode that caused the case study's 60%
+error), and gain error at DHW temperatures. Full method, numbers and the
+template-layer correction — which belongs in Home Assistant, shared by both
+projects, not inside either app — are in
+[heat-pump-foresight/docs/calibration.md](https://github.com/swalsh11/heat-pump-foresight/blob/main/docs/calibration.md).
+
 **Recommended check**, mirroring the case study's method and cheap to do:
 peel back the lagging at the flow and return pipes near the unit, measure both
 with an IR thermometer or a clamp-on probe at matched positions while the
