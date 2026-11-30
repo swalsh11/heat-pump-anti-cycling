@@ -11,7 +11,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "apps" / "anti_short_cycle"))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "custom_components" / "anti_short_cycle"))
 from core import (EV_CONFIRMED, EV_EXTERNAL, EV_INIT, EV_NUDGE_WIPED, EV_SETBACK_END,
                   EV_SETBACK_START, EV_SETTLING, EV_STEADY, EV_UNREADABLE,
                   EV_WRITE_FAILED, CoexistConfig, OffsetState, ShortCycleDetector,

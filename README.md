@@ -1,13 +1,13 @@
 # 🛡️ Anti Short-Cycle Guardian
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![hacs_badge](https://img.shields.io/badge/HACS-Default-orange.svg)](https://github.com/hacs/integration)
-[![AppDaemon](https://img.shields.io/badge/AppDaemon-app-41BDF5.svg)](https://appdaemon.readthedocs.io/)
+[![Marketplace](https://img.shields.io/badge/Home%20Assistant-Marketplace-41BDF5.svg)](https://www.home-assistant.io/integrations/marketplace/)
 
-[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=swalsh11&repository=heat-pump-anti-cycling&category=appdaemon)
+
+
 
 **This is a [Home Assistant](https://www.home-assistant.io/) integration** — specifically an
-[AppDaemon](https://appdaemon.readthedocs.io/) app, installable through [HACS](https://hacs.xyz/).
+Home Assistant custom integration, installable from the built-in [Marketplace](https://www.home-assistant.io/integrations/marketplace/).
 It watches a Daikin Altherma heat pump for short-cycling live and nudges the weather-compensation
 curve (leaving-water offset) to stop it — automatically, in safe, bounded, rate-limited steps.
 ## Related projects
@@ -81,27 +81,19 @@ anything:
   `sensor.altherma_gateway_ratelimit_remaining_day`, and the Onecta-sourced equivalents for the
   monitoring signals (`climate.altherma_room_temperature`,
   `sensor.altherma_climatecontrol_outdoor_temperature`) used when
-  `input_boolean.asc_use_onecta_source` is on.
+  the *Read monitors from Onecta* option is on.
 
 ## Install
 
-**Prerequisite:** a working Home Assistant instance with the [AppDaemon add-on](https://github.com/hassio-addons/addon-appdaemon)
-already installed and running (this is an AppDaemon app, not a native HA integration you add via
-Settings → Devices & Services — AppDaemon is itself available as an HA add-on/HACS integration if
-you don't already run it).
+Requires Home Assistant 2026.11 or newer (built-in Marketplace). It was an AppDaemon app up to v0.3; the
+Marketplace does not install apps, so it is now a custom integration and no longer needs AppDaemon.
 
-**Option A: HACS (recommended).** HACS → the three-dot menu (top right) → **Custom repositories** →
-add `https://github.com/swalsh11/heat-pump-anti-cycling`, category **AppDaemon** (or click the
-"Open in HACS" badge above). Then find "Anti Short-Cycle Guardian" in HACS and click **Download**.
-
-**Option B: Manual.** Copy the `apps/anti_short_cycle/` folder (both `.py` files) into your
-AppDaemon `apps/` directory.
-
-**Either way:** merge `apps.yaml.example`'s `anti_short_cycle:` block into your own `apps.yaml` and
-restart AppDaemon — then see
-["Either way, before it'll do anything useful"](docs/configuration.md#either-way-before-itll-do-anything-useful)
-for the equivalent entities your installation must expose, and the `dry_run` shakedown to do before
-letting it write anything.
+1. Settings → Marketplace → **Add from link**, enter `swalsh11/heat-pump-anti-cycling`, then **Install** and restart Home Assistant.
+2. Settings → Devices & services → **Add integration** → *Anti Short-Cycle Guardian*. Confirm the three entities
+   (ESPAltherma sensor, leaving-water-offset climate entity, Onecta rate-limit sensor).
+3. It starts in **dry run**: it only logs and reports what it would do. Turn dry run off in the integration's
+   **Configure** options once you have watched it through a few real cycling episodes. Every threshold is also
+   editable there (the old `apps.yaml` and `input_number` helpers are gone).
 
 ## What you get
 

@@ -1,0 +1,47 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Anti Short-Cycle Guardian",
+        "description": "Starts in dry run: it only reports what it would do.",
+        "data": {
+          "althermasensors_entity": "ESPAltherma sensor entity",
+          "offset_entity": "Leaving-water offset climate entity",
+          "ratelimit_entity": "Onecta rate-limit sensor"
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "Already configured."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Anti Short-Cycle Guardian",
+        "data": {
+          "dry_run": "Dry run (log only, never write)",
+          "coexist_with_setback": "Coexist with the Onecta setback schedule",
+          "require_turndown_cause": "Only count stops caused by turndown",
+          "require_ratelimit_signal": "Fail closed if the rate-limit sensor is unreadable",
+          "short_run_minutes": "Short run length (minutes)",
+          "rolling_window_hours": "Rolling window (hours)",
+          "short_run_threshold": "Short runs before acting",
+          "step_c": "Offset step (K)",
+          "max_offset_c": "Max nudge (K)",
+          "min_offset_c": "Min nudge (K)",
+          "adjustment_cooldown_hours": "Cooldown between adjustments (hours)",
+          "recovery_quiet_hours": "Quiet hours before stepping back down",
+          "post_dhw_blackout_minutes": "Ignore stops this long after a DHW charge (minutes)",
+          "ratelimit_floor": "Skip writes below this many remaining Onecta calls",
+          "monitor_room_gap": "Monitor room gap",
+          "monitor_outdoor_temp": "Monitor outdoor risk band",
+          "use_onecta_source": "Read monitors from Onecta instead of ESPAltherma",
+          "room_gap_risk_c": "Room gap risk threshold (K)",
+          "outdoor_risk_low_c": "Outdoor risk band low (C)",
+          "outdoor_risk_high_c": "Outdoor risk band high (C)"
+        }
+      }
+    }
+  }
+}

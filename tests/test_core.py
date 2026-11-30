@@ -7,7 +7,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "apps" / "anti_short_cycle"))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "custom_components" / "anti_short_cycle"))
 from core import (CAUSE_THERMOSTAT, CAUSE_TURNDOWN, CAUSE_UNKNOWN,
                   ShortCycleDetector)
 
