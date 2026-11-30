@@ -65,6 +65,7 @@ state this way doesn't consume Onecta's daily call budget - only writes
 from __future__ import annotations
 
 import threading
+import time
 
 import appdaemon.plugins.hass.hassapi as hass
 
@@ -77,6 +78,7 @@ RATELIMIT_SENSOR = "sensor.altherma_gateway_ratelimit_remaining_day"
 FREQ_ATTR = "INV frequency 1 (rps)"
 MODE_ATTR = "I/U operation mode"
 OUTDOOR_ATTR = "Outdoor air temp."
+DEFROST_ATTR = "Defrost Operation"
 ROOM_TEMP_ATTR = "Indoor ambient temp (R1T)"
 ROOM_SETPOINT_ATTR = "Room Setpoint"
 
@@ -116,6 +118,9 @@ ONECTA_ROOM_CLIMATE = "climate.altherma_room_temperature"   # current_temperatur
 ONECTA_OUTDOOR_SENSOR = "sensor.altherma_climatecontrol_outdoor_temperature"  # state itself is the value
 
 MONITOR_INTERVAL_S = 60
+# Our own offset writes take ~20s to land on the unit (measured); ignore
+# entity reads for this long afterwards so we don't 'correct' our own write.
+OFFSET_SETTLE_SECONDS = 120
 
 STATUS_SENSOR = "sensor.anti_short_cycle_guardian"
 
@@ -152,6 +157,7 @@ class AntiShortCycle(hass.Hass):
         self._room_gap_was_risk = False
         self._outdoor_was_risk = False
         self._last_warning_attrs: dict = {}
+        self._last_write_ts: float | None = None
         self._status_lock = threading.Lock()
         self._publish_status(note="Watching for short cycles - no decision yet")
 
@@ -196,15 +202,16 @@ class AntiShortCycle(hass.Hass):
         now = self.get_now()
         mode = self.get_state(ALTHERMA_SENSOR, attribute=MODE_ATTR)
         outdoor = self._safe_float(self.get_state(ALTHERMA_SENSOR, attribute=OUTDOOR_ATTR))
+        defrost = self.get_state(ALTHERMA_SENSOR, attribute=DEFROST_ATTR) == "ON"
 
         if self.pause_entity and self.get_state(self.pause_entity) != "on":
             # Still track runs while paused so the window is warm if re-enabled,
             # just don't act on new decisions.
-            self.detector.on_freq_sample(now, freq, mode, outdoor)
+            self.detector.on_freq_sample(now, freq, mode, outdoor, defrost)
             self._publish_status(short_count=self.detector.short_count(), **self._last_warning_attrs)
             return
 
-        self.detector.on_freq_sample(now, freq, mode, outdoor)
+        self.detector.on_freq_sample(now, freq, mode, outdoor, defrost)
         self._publish_status(short_count=self.detector.short_count(), **self._last_warning_attrs)
 
         new_decisions = self.detector.decisions[self._applied_decisions:]
@@ -216,12 +223,47 @@ class AntiShortCycle(hass.Hass):
         """Independent 60s heartbeat for the early-warning signals - decoupled
         from the ESPAltherma-driven detector above so the room-gap/outdoor
         monitoring keeps working (Onecta-only mode) even without ESPAltherma.
-        Observation-only - see module docstring."""
+        Observation-only - see module docstring.
+
+        Also serves as the guaranteed 60s-resolution check on DHW/defrost
+        during an in-progress run: _freq_changed only fires when the frequency
+        itself changes, so a mid-run mode switch could otherwise go unseen."""
         self._sync_config_from_ha()
+        self._sync_offset_from_ha()
+        self.detector.note_conditions(
+            self.get_state(ALTHERMA_SENSOR, attribute=MODE_ATTR),
+            self.get_state(ALTHERMA_SENSOR, attribute=DEFROST_ATTR) == "ON",
+        )
         self._last_warning_attrs = self._sample_early_warnings()
         self._publish_status(
             short_count=self.detector.short_count(), **self._last_warning_attrs
         )
+
+    def _sync_offset_from_ha(self):
+        """Keep the detector's idea of the current offset tied to reality.
+
+        The offset used to be read once at initialize() and then tracked purely
+        internally, so anything else that moved it - the Onecta schedule, the
+        Daikin app, a human, a manual test - silently desynchronised the app's
+        model, after which it would compute `stale_offset + step` and write a
+        value that meant nothing.
+
+        Our own writes take ~20s to land on the unit, so reads are ignored for
+        a settling window afterwards; otherwise we would see the pre-write value
+        and immediately 'correct' it back."""
+        if (self._last_write_ts is not None
+                and time.time() - self._last_write_ts < OFFSET_SETTLE_SECONDS):
+            return
+        actual = self._safe_float(self.get_state(OFFSET_ENTITY, attribute="temperature"))
+        if actual is None:
+            return
+        if abs(actual - self.detector.offset) > 0.01:
+            self.log(
+                f"offset changed outside this app: {self.detector.offset}C -> "
+                f"{actual}C (adopting the real value)",
+                level="WARNING",
+            )
+            self.detector.offset = actual
 
     def _sample_early_warnings(self) -> dict:
         """Observation-only: logs two candidate leading indicators, each
@@ -312,6 +354,7 @@ class AntiShortCycle(hass.Hass):
             entity_id=OFFSET_ENTITY,
             temperature=decision.to_offset,
         )
+        self._last_write_ts = time.time()
         self.log(
             f"Set {OFFSET_ENTITY} offset "
             f"{decision.from_offset}C -> {decision.to_offset}C - {decision.reason}"

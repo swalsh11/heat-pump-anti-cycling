@@ -54,6 +54,49 @@ def test_dhw_excluded():
     print("ok: dhw_excluded")
 
 
+def test_dhw_midrun_excluded():
+    """A space-heating run interrupted by DHW is truncated - counting that
+    truncated length as a short cycle is a false positive."""
+    d = ShortCycleDetector(short_run_threshold=4, rolling_window_hours=3)
+    for i in range(10):
+        base = i * 20
+        # starts clean, DHW cuts in mid-run, compressor stops shortly after
+        run(d, [(base, 50, "Heating", 5.0)])
+        run(d, [(base + 1, 50, "DHW", 5.0)])       # mid-run sample, still on
+        run(d, [(base + 3, 0, "DHW", 5.0)])        # stops
+    assert d.short_count() == 0, "DHW-interrupted runs must not count"
+    assert len(d.decisions) == 0
+    print("ok: dhw_midrun_excluded")
+
+
+def test_defrost_midrun_excluded():
+    """A defrost stops and restarts the compressor - not a short cycle."""
+    d = ShortCycleDetector(short_run_threshold=4, rolling_window_hours=3)
+    for i in range(10):
+        base = i * 20
+        run(d, [(base, 50, "Heating", 2.0)])
+        d.note_conditions("Heating", defrost=True)  # defrost begins mid-run
+        run(d, [(base + 3, 0, "Heating", 2.0)])
+    assert d.short_count() == 0, "defrost-interrupted runs must not count"
+    assert len(d.decisions) == 0
+    print("ok: defrost_midrun_excluded")
+
+
+def test_clean_run_still_counts_after_exclusion_reset():
+    """The exclusion flag must not leak from one run into the next."""
+    d = ShortCycleDetector(short_run_threshold=4, rolling_window_hours=3)
+    # one DHW-contaminated run first
+    run(d, [(0, 50, "Heating", 5.0)])
+    run(d, [(1, 50, "DHW", 5.0)])
+    run(d, [(3, 0, "DHW", 5.0)])
+    assert d.short_count() == 0
+    # then four clean short runs - these must count
+    for i in range(4):
+        short_run(d, 20 + i * 20)
+    assert d.short_count() == 4, "clean runs after an excluded one must count"
+    print("ok: clean_run_still_counts_after_exclusion_reset")
+
+
 def test_bounded_at_max_offset():
     d = ShortCycleDetector(short_run_threshold=4, rolling_window_hours=3,
                             max_offset_c=2.0, adjustment_cooldown_hours=0)
@@ -88,6 +131,9 @@ if __name__ == "__main__":
     test_no_action_below_threshold()
     test_raises_above_threshold()
     test_dhw_excluded()
+    test_dhw_midrun_excluded()
+    test_defrost_midrun_excluded()
+    test_clean_run_still_counts_after_exclusion_reset()
     test_bounded_at_max_offset()
     test_recovers_after_quiet_period()
     print("all tests passed")

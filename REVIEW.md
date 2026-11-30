@@ -53,28 +53,105 @@ are **not used**.
 termination cause, there is no evidence the app's premise applies to this
 house at all.
 
-## 2. A cheaper, better lever is being ignored — CONFIRMED
+## 2. ~~A cheaper, better lever is being ignored~~ — RETRACTED
 
-Live readings:
+> **This finding was wrong and is retracted.** It originally claimed the system
+> was overpumping (register `Target delta T heating` reads 10 against a measured
+> ΔT of 5.2) and that slowing the pump would be a free fix. Both legs fail. Kept
+> here rather than deleted, because the reason it fails is itself worth knowing.
+
+**Leg 1 — the premise was false.** The unit's actual configured target is
+**ΔT5**, not ΔT10. Measured ΔT on the verified healthy run was 5.2°C ± 0.6
+over 285 minutes, i.e. the system is hitting its target essentially exactly.
+There is no overpumping to correct. The `Target delta T heating = 10` register
+is mislabelled or reporting a different parameter (see finding 2b).
+
+**Leg 2 — even with headroom, the lever isn't free.** Radiator output is driven
+by *mean* water temperature, MWT = (flow + return) / 2 — which is the basis
+this project's own sizing calc uses (`mean(Flow, Return) − Design Room Temp`).
+To widen ΔT while delivering the same heat, MWT must stay put, so flow rises by
+half the ΔT increase and return falls by the same:
 
 ```
-Target delta T heating = 10      (the unit is configured for ΔT10)
-Water pump signal      = 100     (pump at 100%)
-measured ΔT            = 5.2°C on a healthy run, 2.4°C while cycling
+ΔT5:   flow 35.0  return 30.0   MWT 32.5
+ΔT10:  flow 37.5  return 27.5   MWT 32.5   <- same output, flow temp +2.5 K
 ```
 
-The unit wants ΔT10 and is getting ΔT5 — the circulator is moving roughly
-twice the flow the configured ΔT implies. This skill's own design reference is
-explicit that *a lower system ΔT narrows the gap to the compressor's minimum
-turndown, raising short-cycle risk*. So overpumping is itself a cycling
-contributor here.
+The compressor sees **flow temperature**, not MWT. So widening ΔT5→ΔT10 costs
+~2.5 K of lift ≈ **~6% COP** at the project's own 2.5%/K rule — the same
+currency the offset-raising approach spends, just reached by a different route.
+The pump saving (square law) is real but an order of magnitude smaller:
+circulator power is a few tens of watts against a compressor drawing hundreds.
 
-Reducing pump speed would raise ΔT toward target, cut flow rate, and reduce
-cycling — and by the pump square law (also documented in the design skill:
-double the flow → 8× the pump power) it would **save** energy rather than
-costing the ~2.5%/K that raising flow temp costs.
+Net: widening ΔT is not a cheaper lever here, it is the same trade wearing a
+different hat.
 
-The project reached for the expensive lever and never evaluated the free one.
+## 2b. Register labels from ESPAltherma are not trustworthy — CONFIRMED
+
+Finding 2 was only ever written because a register said something false, which
+makes this the more durable lesson:
+
+| Register | Reads | Reality |
+|---|---|---|
+| `Target delta T heating` | `10` | actual configured target is **5** |
+| `Water pump signal` | `100` | read `100` while `Pump Output = OFF` and `Flow sensor = 0 l/min`, so it is not a live speed percentage |
+
+This is a known ESPAltherma hazard — the `def/ALTHERMA(...).h` label definitions
+vary by model and some labels are ambiguous or wrong for a given unit. This same
+session hit it twice more: `Indoor ambient temp (R1T)` and `Outlet PHE(R1T)`
+both carry the R1T tag while reporting different things (20.2 vs 25.2), and the
+`INV primary current`-based COP formula returned a physically impossible COP of
+33 because that register captures only part of the system draw.
+
+**This matters directly for the app**, which reads
+`INV frequency 1 (rps)` and `I/U operation mode` from this same entity and
+treats them as ground truth. Those two have been sanity-checked against
+observed behaviour and look right — but nothing else from this entity should be
+trusted without cross-checking against an independent source (emoncms CT clamp,
+the Onecta-side sensors, or the unit's own installer menu).
+
+## 2c. The app does not own its own actuator — CONFIRMED, SEVERE
+
+The Onecta schedule (`select.altherma_climatecontrol_schedule = "User defined 1"`)
+**actively writes the leaving-water offset on a timetable.** From 24 h of
+`climate.altherma_leaving_water_offset` history on the reference system:
+
+```
+08:00  offset -> -2
+12:57  offset ->  0
+16:57  offset -> -2
+18:57  offset ->  0
+07:54  offset -> -2     (next morning)
+```
+
+(The 00:06 and 00:15 entries in that history are this review's own manual
+actuator tests, not the schedule.)
+
+So the entity the app treats as its private control surface is already owned
+and driven by a schedule, roughly four times a day. Consequences:
+
+- **Any adjustment the app makes is wiped within hours** by the next scheduled
+  transition. A +1 K nudge applied at 09:00 is gone at 12:57. The app's
+  24 h cooldown is *longer than the interval between overwrites*, so in the
+  current configuration it can essentially never hold an adjustment long
+  enough to matter.
+- The two writers fight. Neither is aware of the other.
+- This also explains the live observation that triggered finding 7: the app
+  restarted at 07:59 reporting `starting offset=-2.0C`, a value it cannot
+  itself produce (its floor is 0.0 and it only raises).
+
+**This has to be resolved before the app can work at all**, and it is a design
+question, not a bug fix. Options, roughly in order of preference:
+
+1. Move the app's adjustment to a control surface the schedule does not
+   touch, if one exists.
+2. Have the app read the schedule's current baseline and apply its offset
+   *relative* to it, re-applying after each transition.
+3. Retire the schedule's offset entries and let the app own the value
+   outright - simplest, but gives up whatever the schedule was achieving.
+
+Until one of these is chosen, measured results from the live app will be
+confounded by schedule transitions.
 
 ## 3. Backtest and live detector use different input signals — CONFIRMED
 
@@ -96,13 +173,29 @@ days" — is probably inflated**, and may be partly an artifact of threshold
 choice rather than real cycling. It needs re-running at a 150 W threshold
 before any conclusion is drawn from it.
 
-## 4. Defrost is not handled — CONFIRMED (code)
+## 4. Defrost is not handled — CONFIRMED (code), but LOW IMPACT
 
-A defrost stops and restarts the compressor. To this detector that is
+A defrost stops and restarts the compressor, which to this detector is
 indistinguishable from a short cycle. `Defrost Operation` is exposed on the
-same entity already polled and is unused. In damp Irish weather at 2-7°C,
-defrosts every 40-60 min would inject a steady stream of false short runs —
-at exactly the outdoor temperatures where the app is most likely to act.
+same entity already polled and was unused.
+
+**An earlier draft of this finding overstated it**, claiming defrosts would
+contaminate "exactly the outdoor temperatures where the app is most likely to
+act." That is wrong. The outdoor coil runs roughly 5-10 K below ambient, so at
+the 8-16°C where this house actually cycles the coil is comfortably above
+freezing and cannot frost. Worst frosting is the mild-damp **0-7°C** band
+(below about -5°C the air carries too little moisture for rapid frosting) —
+which in Ireland is common, but is *not* where the app operates.
+
+The measured data agrees: short-run share at 0-4°C is the **lowest** of any
+band (29-43%, against 70-81% at 8-16°C). If defrost were injecting large
+numbers of phantom short runs at the cold end, that figure would be inflated,
+and it is not. There is an unexplained step up at 5-7°C (54-62%) where frosting
+starts to become possible, so some contamination there cannot be ruled out —
+emoncms carries no defrost feed, so it cannot be checked historically.
+
+Handling it is nearly free regardless, so it has been **fixed** alongside
+finding 5 rather than left open.
 
 ## 5. DHW exclusion is sampled only at run start — CONFIRMED (code)
 
@@ -206,5 +299,12 @@ Credit where due — the following were tested and work:
    ceiling-pegging result survives.
 4. **Fix the restart amnesia and the stale-offset read** (findings 6, 7) — both
    are small, contained code changes.
-5. **Evaluate pump speed** as the primary lever (finding 2) before spending
-   flow temperature on the problem.
+5. **Cross-check any ESPAltherma register before relying on it** (finding 2b).
+   The two the app depends on look right, but the entity has already produced
+   three demonstrably wrong readings in one session.
+
+Note that there is **no cheap lever waiting to be found here** — widening ΔT
+was the obvious candidate and it costs the same ~2.5%/K in flow temperature
+that raising the offset does (finding 2). If cycling on this house turns out to
+be thermostat-driven (finding 1), the fix is more likely to be in Madoka's
+hysteresis/setback behaviour than anywhere this app can currently reach.

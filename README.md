@@ -23,6 +23,17 @@ Companion to [heat-pump-design-skill](https://github.com/swalsh11/heat-pump-desi
 > signal, which has no Onecta equivalent (see [the benchmark section](docs/evidence.md)'s note on
 > why Onecta alone can't drive detection).
 
+> ## ⚠️ Status: in development — not production ready
+>
+> This is an active research project, not a finished integration. It is
+> currently running in `dry_run` on its only installation while open design
+> questions are settled. **[REVIEW.md](REVIEW.md) documents known gaps**,
+> including two that block correct operation: the app does not own its own
+> actuator (an Onecta schedule overwrites it ~4×/day), and it cannot yet tell
+> a thermostat-driven stop from a turndown-driven one, which determines
+> whether its core intervention helps or actively hurts. Do not deploy this
+> expecting it to work yet.
+
 ## What it does
 
 Short-cycling on a modulating heat pump is almost always heat demand falling below the compressor's

@@ -47,28 +47,51 @@ class ShortCycleDetector:
     runs: deque = field(default_factory=deque)
     compressor_on_since: datetime | None = field(default=None, init=False)
     current_run_mode: str | None = field(default=None, init=False)
+    current_run_excluded: bool = field(default=False, init=False)
     last_adjustment: datetime | None = field(default=None, init=False)
     offset: float = 0.0
 
     decisions: list = field(default_factory=list)
 
-    def on_freq_sample(self, now: datetime, freq: float, mode: str | None, outdoor: float | None):
+    @staticmethod
+    def _is_excluded(mode: str | None, defrost: bool) -> bool:
+        return mode == DHW_MODE_VALUE or bool(defrost)
+
+    def note_conditions(self, mode: str | None, defrost: bool = False):
+        """Mark the in-progress run as not-clean-space-heating if it touches DHW
+        or a defrost at ANY point, not just at its first sample.
+
+        A run interrupted mid-way by a DHW call (3-way valve diverts) or by a
+        defrost gets artificially truncated, and counting that truncated length
+        as a short cycle is a false positive. Sampling the mode only at run
+        start - as this did originally - misses both cases entirely.
+
+        Safe to call on every tick; a no-op when no run is in progress."""
+        if self.compressor_on_since is not None and self._is_excluded(mode, defrost):
+            self.current_run_excluded = True
+
+    def on_freq_sample(self, now: datetime, freq: float, mode: str | None,
+                       outdoor: float | None, defrost: bool = False):
         is_on = freq > 0
         was_on = self.compressor_on_since is not None
 
         if is_on and not was_on:
             self.compressor_on_since = now
             self.current_run_mode = mode
+            self.current_run_excluded = self._is_excluded(mode, defrost)
+        elif is_on and was_on:
+            self.note_conditions(mode, defrost)
         elif was_on and not is_on:
             self._end_run(now, outdoor)
 
     def _end_run(self, now: datetime, outdoor: float | None):
         duration_min = (now - self.compressor_on_since).total_seconds() / 60.0
-        mode = self.current_run_mode
+        excluded = self.current_run_excluded
         self.compressor_on_since = None
         self.current_run_mode = None
+        self.current_run_excluded = False
 
-        if mode == DHW_MODE_VALUE:
+        if excluded:
             return
 
         is_short = duration_min <= self.short_run_minutes
