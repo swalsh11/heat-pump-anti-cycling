@@ -52,7 +52,11 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
-HA_URL = os.environ.get("HA_URL", "http://192.168.0.34:8123")
+# Both are required from the environment - no defaults, so this can never
+# accidentally point at someone else's instance:
+#   export HA_URL="http://homeassistant.local:8123"
+#   export HA_TOKEN="<long-lived access token>"
+HA_URL = os.environ.get("HA_URL")
 HA_TOKEN = os.environ.get("HA_TOKEN")
 
 ALTHERMA_SENSOR = "sensor.althermasensors"
@@ -87,6 +91,8 @@ UNKNOWN = "unknown"
 
 
 def api(path: str, method: str = "GET", payload: dict | None = None):
+    if not HA_URL:
+        sys.exit("Set HA_URL (e.g. http://homeassistant.local:8123) in the environment.")
     if not HA_TOKEN:
         sys.exit("Set HA_TOKEN (a long-lived access token) in the environment.")
     data = json.dumps(payload).encode() if payload is not None else None
