@@ -9,7 +9,8 @@ See anti_short_cycle.py's module docstring for the mechanism this encodes.
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import dataclass, field
+import math
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 
 DHW_MODE_VALUE = "DHW"
@@ -80,7 +81,16 @@ class ShortCycleDetector:
     last_dhw_end: datetime | None = field(default=None, init=False)
     last_thermostat: bool | None = field(default=None, init=False)
     last_adjustment: datetime | None = field(default=None, init=False)
+    # In setback-coexistence mode `offset` is the app's NUDGE (a delta on top
+    # of whatever the external schedule has set), not an absolute entity value.
     offset: float = 0.0
+
+    # Set by the caller before each sample (see actuation_block). A non-empty
+    # string means "do not act now, and here is why". A suppressed decision
+    # does NOT consume the cooldown or move `offset`.
+    raise_blocked: str | None = None
+    lower_blocked: str | None = None
+    suppressed: list = field(default_factory=list)
 
     decisions: list = field(default_factory=list)
 
@@ -230,6 +240,9 @@ class ShortCycleDetector:
         if short_count >= self.short_run_threshold and cooldown_elapsed:
             target = min(self.offset + self.step_c, self.max_offset_c)
             if target > self.offset:
+                if self.raise_blocked:
+                    self._suppress(now, "raise", self.raise_blocked)
+                    return
                 self._record_decision(
                     now, "raise", target, short_count,
                     f"{short_count} turndown-driven short runs in "
@@ -239,11 +252,20 @@ class ShortCycleDetector:
 
         if self.offset > self.min_offset_c and cooldown_elapsed:
             if self._quiet_since(now) >= self.recovery_quiet_hours:
+                if self.lower_blocked:
+                    self._suppress(now, "lower", self.lower_blocked)
+                    return
                 target = max(self.offset - self.step_c, self.min_offset_c)
                 self._record_decision(
                     now, "lower", target, short_count,
                     f"no short cycling for {self.recovery_quiet_hours}h+",
                 )
+
+    def _suppress(self, now, kind, reason):
+        # Collapse repeats so a long backoff does not flood the list.
+        if self.suppressed and self.suppressed[-1][1:] == (kind, reason):
+            return
+        self.suppressed.append((now, kind, reason))
 
     def _record_decision(self, now, kind, target, short_count, reason):
         self.decisions.append(
@@ -251,3 +273,275 @@ class ShortCycleDetector:
         )
         self.offset = target
         self.last_adjustment = now
+
+
+# ---------------------------------------------------------------------------
+# Setback coexistence (REVIEW.md finding 2c)
+#
+# climate.altherma_leaving_water_offset is written by TWO parties: this app and
+# the owner's Onecta setback schedule (~4x/day, absolute values, e.g. 0 -> -2
+# -> 0). The schedule writes absolute values, so it silently wipes any nudge
+# this app applied. The model here:
+#
+#     entity value  =  baseline (owned by the external writer)  +  nudge (ours)
+#
+# Everything below is pure (no HA, no clock, no I/O): state in, state out, so
+# whole days of setback transitions can be simulated in tests. The app wiring
+# only reads the entity, calls these, and performs the write the plan says.
+# ---------------------------------------------------------------------------
+
+EV_INIT = "init"
+EV_STEADY = "steady"
+EV_SETTLING = "settling"              # our write not visible yet, inside settle window
+EV_CONFIRMED = "confirmed"            # our write landed
+EV_WRITE_FAILED = "write_failed"      # our write never landed; nudge reverted
+EV_SETBACK_START = "setback_start"    # external drop >= setback_min_step_c
+EV_SETBACK_END = "setback_end"        # external rise >= setback_min_step_c
+EV_NUDGE_WIPED = "nudge_wiped"        # external write erased our nudge, baseline ~same
+EV_EXTERNAL = "external_change"       # small external change, baseline adopted
+EV_UNREADABLE = "unreadable"
+
+# Events meaning an external writer has just acted on the entity.
+EXTERNAL_EVENTS = frozenset(
+    {EV_SETBACK_START, EV_SETBACK_END, EV_NUDGE_WIPED, EV_EXTERNAL}
+)
+
+
+@dataclass(frozen=True)
+class CoexistConfig:
+    # An external change at least this large (K) is a setback transition:
+    # a drop is a setback start, a rise is a setback end. The reference
+    # schedule moves 2 K. NOTE: a manual change is indistinguishable from the
+    # schedule and gets the same (conservative) treatment.
+    setback_min_step_c: float = 0.5
+    offset_tolerance_c: float = 0.05
+    # Our writes take ~20 s to land on the unit (measured); wait this long
+    # before declaring a write failed.
+    settle_seconds: float = 120.0
+    # Raises are suppressed for this long after a setback ENDS. Measured on the
+    # reference house: the 3 h after a setback is the LEAST cycling-prone
+    # running there is (33.3% short runs vs 48.8%, median run 25 vs 10 min),
+    # so there is little to fix, and the schedule's own recovery is doing the
+    # job this app exists to do.
+    backoff_after_setback_end_hours: float = 3.0
+    backoff_after_setback_start_minutes: float = 30.0
+    # Do not raise while the setback is in force: it is a deliberate thermal
+    # deficit. If False, only the start/end windows apply.
+    backoff_during_setback: bool = True
+    # No write of any kind this soon after an external change: never race a
+    # transition that may still be propagating (Onecta is cloud-mediated).
+    transition_guard_minutes: float = 10.0
+    # Fail closed: if the entity has not been read successfully this recently,
+    # no writes.
+    offset_max_age_minutes: float = 10.0
+    # Optional: treat a baseline at or below this as "in setback" even if the
+    # start transition was never seen (e.g. AppDaemon restarted mid-setback).
+    # None = learn only from observed transitions.
+    setback_below_c: float | None = None
+    # Absolute entity-value bounds, applied after baseline + nudge.
+    abs_min_offset_c: float = -5.0
+    abs_max_offset_c: float = 5.0
+
+
+@dataclass(frozen=True)
+class PendingWrite:
+    target_total: float
+    prior_total: float
+    prior_nudge: float
+    ts: datetime
+
+
+@dataclass(frozen=True)
+class OffsetState:
+    baseline: float | None = None      # externally owned part of the entity value
+    nudge: float = 0.0                 # our part, as believed applied
+    last_read: datetime | None = None  # last successful read of the entity
+    pending: PendingWrite | None = None
+    last_external_change: datetime | None = None
+    last_setback_start: datetime | None = None
+    last_setback_end: datetime | None = None
+
+
+@dataclass(frozen=True)
+class Observation:
+    event: str
+    state: OffsetState
+    detail: str = ""
+
+
+@dataclass(frozen=True)
+class WritePlan:
+    action: str                 # "write" | "hold"
+    reason: str
+    target_total: float | None = None   # absolute value to put on the entity
+    nudge: float | None = None          # resulting nudge
+
+
+def _valid(x) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+
+
+def _close(a: float, b: float, tol: float) -> bool:
+    return abs(a - b) <= tol
+
+
+def observe_offset(state: OffsetState, observed, now: datetime,
+                   cfg: CoexistConfig = CoexistConfig()) -> Observation:
+    """Fold one reading of the entity into the state and say what happened.
+
+    `observed` is the entity's current offset, or None/NaN/non-numeric if it
+    could not be read (state is then returned untouched and last_read does NOT
+    advance, so staleness eventually blocks writes).
+
+    The key assumption, taken from the measured schedule: the external writer
+    sets ABSOLUTE values. Any reading that disagrees with baseline + nudge is
+    therefore an external write; it replaces the baseline and erases our nudge
+    (the nudge is gone from the entity, so our model must drop it too)."""
+    if not _valid(observed):
+        return Observation(EV_UNREADABLE, state, "offset entity unreadable")
+    observed = float(observed)
+    tol = cfg.offset_tolerance_c
+    state = replace(state, last_read=now)
+
+    if state.baseline is None:
+        return Observation(
+            EV_INIT, replace(state, baseline=observed, nudge=0.0),
+            f"adopted {observed:+.2f} as baseline (any pre-existing nudge of ours "
+            f"is indistinguishable and is treated as part of it)",
+        )
+
+    p = state.pending
+    if p is not None:
+        if _close(observed, p.target_total, tol):
+            return Observation(EV_CONFIRMED, replace(state, pending=None),
+                               f"write to {p.target_total:+.2f} confirmed")
+        if _close(observed, p.prior_total, tol):
+            if (now - p.ts).total_seconds() < cfg.settle_seconds:
+                return Observation(EV_SETTLING, state, "write not visible yet")
+            return Observation(
+                EV_WRITE_FAILED,
+                replace(state, pending=None, nudge=p.prior_nudge),
+                f"write to {p.target_total:+.2f} never landed; nudge reverted "
+                f"to {p.prior_nudge:+.2f}",
+            )
+        # Neither value: someone else wrote while ours was in flight. Fall
+        # through and treat it as external; the pending write is moot.
+        expected = p.target_total
+    else:
+        expected = state.baseline + state.nudge
+        if _close(observed, expected, tol):
+            return Observation(EV_STEADY, state)
+
+    delta = observed - state.baseline
+    had_nudge = abs(state.nudge) > tol
+    new = replace(state, baseline=observed, nudge=0.0, pending=None,
+                  last_external_change=now)
+    if delta <= -cfg.setback_min_step_c:
+        return Observation(EV_SETBACK_START, replace(new, last_setback_start=now),
+                           f"baseline {state.baseline:+.2f} -> {observed:+.2f}")
+    if delta >= cfg.setback_min_step_c:
+        return Observation(EV_SETBACK_END, replace(new, last_setback_end=now),
+                           f"baseline {state.baseline:+.2f} -> {observed:+.2f}")
+    if had_nudge:
+        return Observation(EV_NUDGE_WIPED, new,
+                           f"entity {observed:+.2f} != expected {expected:+.2f}; "
+                           f"our nudge {state.nudge:+.2f} was overwritten")
+    return Observation(EV_EXTERNAL, new,
+                       f"baseline {state.baseline:+.2f} -> {observed:+.2f}")
+
+
+def in_setback(state: OffsetState, cfg: CoexistConfig = CoexistConfig()) -> bool:
+    if state.baseline is None:
+        return False
+    if cfg.setback_below_c is not None and state.baseline <= cfg.setback_below_c:
+        return True
+    s, e = state.last_setback_start, state.last_setback_end
+    return s is not None and (e is None or s > e)
+
+
+@dataclass(frozen=True)
+class Backoff:
+    write_blocked: str | None    # blocks every write (raise and lower)
+    raise_blocked: str | None    # blocks raises only (superset of write_blocked)
+
+
+def _minutes_since(t: datetime | None, now: datetime) -> float | None:
+    return None if t is None else (now - t).total_seconds() / 60.0
+
+
+def actuation_block(state: OffsetState, now: datetime,
+                    cfg: CoexistConfig = CoexistConfig()) -> Backoff:
+    """Why (if at all) the app must not write right now.
+
+    Two tiers. `write_blocked` is about not racing the external writer or
+    acting on a signal we cannot trust, and stops lowers as well as raises.
+    `raise_blocked` adds the policy windows around a setback: raising is
+    withheld during the setback and for a window after each transition, but
+    lowering (moving back toward the schedule's own value) is still allowed
+    outside the transition guard."""
+    if state.baseline is None or state.last_read is None:
+        return Backoff("offset never read", "offset never read")
+    age = _minutes_since(state.last_read, now)
+    if age > cfg.offset_max_age_minutes:
+        r = f"offset reading stale ({age:.0f} min old)"
+        return Backoff(r, r)
+    if state.pending is not None:
+        r = "own write still in flight"
+        return Backoff(r, r)
+    since_ext = _minutes_since(state.last_external_change, now)
+    if since_ext is not None and since_ext < cfg.transition_guard_minutes:
+        r = f"external change {since_ext:.0f} min ago (transition guard)"
+        return Backoff(r, r)
+
+    if cfg.backoff_during_setback and in_setback(state, cfg):
+        return Backoff(None, "setback in force")
+    since_start = _minutes_since(state.last_setback_start, now)
+    if since_start is not None and since_start < cfg.backoff_after_setback_start_minutes:
+        return Backoff(None, f"{since_start:.0f} min after setback start")
+    since_end = _minutes_since(state.last_setback_end, now)
+    if since_end is not None and since_end < cfg.backoff_after_setback_end_hours * 60:
+        return Backoff(None, f"{since_end / 60:.1f} h after setback end")
+    return Backoff(None, None)
+
+
+def plan_write(state: OffsetState, desired_nudge: float, kind: str,
+               now: datetime, cfg: CoexistConfig = CoexistConfig()) -> WritePlan:
+    """Turn a detector decision (a desired NUDGE) into an absolute entity write,
+    relative to the CURRENT baseline, or a hold with the reason.
+
+    Always computed from the baseline as last observed, never from a value
+    remembered from before a transition, so a setback that changed underneath
+    the app cannot cause a stale absolute to be written."""
+    bo = actuation_block(state, now, cfg)
+    if bo.write_blocked:
+        return WritePlan("hold", bo.write_blocked)
+    if kind == "raise" and bo.raise_blocked:
+        return WritePlan("hold", bo.raise_blocked)
+    if not _valid(desired_nudge):
+        return WritePlan("hold", "desired nudge invalid")
+    total = state.baseline + desired_nudge
+    clamped = min(max(total, cfg.abs_min_offset_c), cfg.abs_max_offset_c)
+    nudge = clamped - state.baseline
+    if kind == "raise" and nudge <= state.nudge + cfg.offset_tolerance_c:
+        return WritePlan("hold", f"absolute ceiling {cfg.abs_max_offset_c:+.1f} reached")
+    if _close(nudge, state.nudge, cfg.offset_tolerance_c):
+        return WritePlan("hold", "no change needed")
+    return WritePlan("write", f"{kind}: baseline {state.baseline:+.2f} + nudge {nudge:+.2f}",
+                     target_total=clamped, nudge=nudge)
+
+
+def record_write(state: OffsetState, plan: WritePlan, now: datetime) -> OffsetState:
+    """Call after performing a 'write' plan (live mode only)."""
+    assert plan.action == "write"
+    return replace(
+        state, nudge=plan.nudge,
+        pending=PendingWrite(plan.target_total, state.baseline + state.nudge,
+                             state.nudge, now),
+    )
+
+
+def ratelimit_ok(remaining, floor: float, require_signal: bool = True) -> bool:
+    """Onecta daily call budget. Fails closed on an unreadable budget."""
+    if not _valid(remaining):
+        return not require_signal
+    return remaining >= floor

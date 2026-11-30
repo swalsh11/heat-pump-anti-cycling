@@ -20,6 +20,28 @@ anti_short_cycle:
   ratelimit_floor: 20           # skip writes if Onecta's daily call budget is below this
   # pause_entity: input_boolean.anti_short_cycle_enabled  # optional manual kill-switch
 
+  # --- Setback coexistence (REVIEW.md finding 2c) -------------------------
+  # The offset entity is also written by an external schedule (the Onecta
+  # setback), with ABSOLUTE values, ~4x/day. With coexist_with_setback on, the
+  # entity is modelled as  baseline (the schedule's) + nudge (ours): max_offset_c
+  # / min_offset_c / step_c then bound the NUDGE, not the absolute value, and
+  # every write is baseline + nudge computed from a fresh read.
+  # Hardware-untested - keep dry_run: true until observed over several setbacks.
+  coexist_with_setback: true
+  backoff_after_setback_end_hours: 3.0    # no raises for this long after a setback ends
+                                          # (measured: the LEAST cycling-prone period, 33.3% vs 48.8% short runs)
+  backoff_after_setback_start_minutes: 30 # no raises this long after a setback starts
+  backoff_during_setback: true            # no raises while the setback is in force
+  transition_guard_minutes: 10            # NO writes at all this soon after any external change
+  offset_max_age_minutes: 10              # fail closed: no writes if the entity wasn't read this recently
+  settle_seconds: 120                     # how long our own write may take to show up before it is called failed
+  setback_min_step_c: 0.5                 # an external change this big is a setback start (drop) / end (rise)
+  # setback_below_c: -0.5                 # optional: baseline at/below this counts as "in setback" even if
+                                          # the start was missed (e.g. restart mid-setback). Unset = learn from transitions only.
+  abs_min_offset_c: -5.0                  # absolute entity-value bounds applied after baseline + nudge
+  abs_max_offset_c: 5.0
+  require_ratelimit_signal: true          # fail closed if the Onecta budget sensor is unreadable
+
 # Every value above (plus room_gap_risk_c/outdoor_risk_low_c/outdoor_risk_high_c,
 # hardcoded in anti_short_cycle.py otherwise) can be overridden LIVE, without an
 # AppDaemon restart, by creating a matching input_number helper - see the

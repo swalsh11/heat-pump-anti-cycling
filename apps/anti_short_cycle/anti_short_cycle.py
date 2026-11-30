@@ -69,7 +69,9 @@ import time
 
 import appdaemon.plugins.hass.hassapi as hass
 
-from core import ShortCycleDetector
+from core import (EV_INIT, EV_WRITE_FAILED, EXTERNAL_EVENTS, CoexistConfig, OffsetState, ShortCycleDetector,
+                  actuation_block, observe_offset, plan_write, ratelimit_ok,
+                  record_write)
 
 ALTHERMA_SENSOR = "sensor.althermasensors"
 OFFSET_ENTITY = "climate.altherma_leaving_water_offset"
@@ -159,6 +161,29 @@ class AntiShortCycle(hass.Hass):
         if starting_offset is not None:
             self.detector.offset = starting_offset
 
+        # Setback coexistence (REVIEW.md finding 2c). When on, detector.offset
+        # is a NUDGE on top of the externally-owned baseline, and every write
+        # goes through core.plan_write. When off, the legacy absolute-offset
+        # behaviour is kept unchanged.
+        self.coexist: bool = bool(cfg.get("coexist_with_setback", True))
+        self.require_ratelimit_signal: bool = bool(cfg.get("require_ratelimit_signal", True))
+        self.coexist_cfg = CoexistConfig(**{
+            k: (float(cfg[k]) if k != "backoff_during_setback" else bool(cfg[k]))
+            for k in (
+                "setback_min_step_c", "offset_tolerance_c", "settle_seconds",
+                "backoff_after_setback_end_hours",
+                "backoff_after_setback_start_minutes", "backoff_during_setback",
+                "transition_guard_minutes", "offset_max_age_minutes",
+                "setback_below_c", "abs_min_offset_c", "abs_max_offset_c",
+            ) if cfg.get(k) is not None
+        })
+        self.offset_state = OffsetState()
+        self._offset_lock = threading.RLock()
+        if self.coexist:
+            # Nudge starts at 0: whatever the entity holds is the baseline.
+            self.detector.offset = 0.0
+            self._refresh_offset()
+
         self.room_gap_risk_c = float(cfg.get("room_gap_risk_c", ROOM_GAP_RISK_C_DEFAULT))
         self.outdoor_risk_low_c = float(cfg.get("outdoor_risk_low_c", OUTDOOR_RISK_LOW_C_DEFAULT))
         self.outdoor_risk_high_c = float(cfg.get("outdoor_risk_high_c", OUTDOOR_RISK_HIGH_C_DEFAULT))
@@ -180,7 +205,9 @@ class AntiShortCycle(hass.Hass):
             f"{self.detector.rolling_window_hours}h window, "
             f"step={self.detector.step_c}C, "
             f"bounds=[{self.detector.min_offset_c},{self.detector.max_offset_c}]C, "
-            f"starting offset={self.detector.offset}C"
+            f"starting offset={self.detector.offset}C "
+            f"coexist_with_setback={self.coexist}"
+            + (f" baseline={self.offset_state.baseline}" if self.coexist else "")
         )
 
     def _sync_config_from_ha(self):
@@ -214,6 +241,9 @@ class AntiShortCycle(hass.Hass):
         outdoor = self._safe_float(self.get_state(ALTHERMA_SENSOR, attribute=OUTDOOR_ATTR))
         defrost = self.get_state(ALTHERMA_SENSOR, attribute=DEFROST_ATTR) == "ON"
         thermostat = self._read_thermostat()
+        if self.coexist:
+            self._refresh_offset()   # also sets detector.raise_blocked/lower_blocked
+        prev_last_adjustment = self.detector.last_adjustment
 
         if self.pause_entity and self.get_state(self.pause_entity) != "on":
             # Still track runs while paused so the window is warm if re-enabled,
@@ -227,7 +257,7 @@ class AntiShortCycle(hass.Hass):
 
         new_decisions = self.detector.decisions[self._applied_decisions:]
         for decision in new_decisions:
-            self._apply_decision(decision)
+            self._apply_decision(decision, prev_last_adjustment)
         self._applied_decisions = len(self.detector.decisions)
 
     def _monitor_tick(self, kwargs):
@@ -240,7 +270,10 @@ class AntiShortCycle(hass.Hass):
         during an in-progress run: _freq_changed only fires when the frequency
         itself changes, so a mid-run mode switch could otherwise go unseen."""
         self._sync_config_from_ha()
-        self._sync_offset_from_ha()
+        if self.coexist:
+            self._refresh_offset()
+        else:
+            self._sync_offset_from_ha()
         self.detector.note_conditions(
             self.get_state(ALTHERMA_SENSOR, attribute=MODE_ATTR),
             self.get_state(ALTHERMA_SENSOR, attribute=DEFROST_ATTR) == "ON",
@@ -273,6 +306,35 @@ class AntiShortCycle(hass.Hass):
         if not readable:
             return None
         return any(v.strip().upper() in ("ON", "TRUE", "1") for v in readable)
+
+    def _refresh_offset(self):
+        """Coexistence mode: read the entity, fold it into offset_state, react
+        to external writes, and refresh the detector's block flags. An
+        unreadable entity leaves the state untouched; actuation_block then
+        fails closed once the last good read goes stale."""
+        with self._offset_lock:
+            now = self.get_now()
+            raw = self._safe_float(self.get_state(OFFSET_ENTITY, attribute="temperature"))
+            obs = observe_offset(self.offset_state, raw, now, self.coexist_cfg)
+            self.offset_state = obs.state
+            if obs.event in EXTERNAL_EVENTS:
+                # The external writer erased our nudge (it writes absolutes),
+                # so the detector's idea of it must go too - dry run included.
+                self.log(
+                    f"[SETBACK] {obs.event}: {obs.detail}; nudge reset to 0, "
+                    f"baseline now {obs.state.baseline}C",
+                    level="INFO",
+                )
+                self.detector.offset = 0.0
+            elif obs.event == EV_WRITE_FAILED:
+                self.log(f"[OFFSET] {obs.detail}", level="WARNING")
+                self.detector.offset = obs.state.nudge
+            elif obs.event == EV_INIT:
+                self.log(f"[OFFSET] {obs.detail}")
+            bo = actuation_block(obs.state, now, self.coexist_cfg)
+            self.detector.raise_blocked = bo.raise_blocked
+            self.detector.lower_blocked = bo.write_blocked
+            return obs
 
     def _sync_offset_from_ha(self):
         """Keep the detector's idea of the current offset tied to reality.
@@ -362,11 +424,34 @@ class AntiShortCycle(hass.Hass):
 
         return attrs
 
-    def _apply_decision(self, decision):
+    def _apply_decision(self, decision, prev_last_adjustment=None):
+        target_abs = decision.to_offset
+        if self.coexist:
+            # Re-read immediately before acting: a setback transition may have
+            # landed since the detector evaluated. Plan from the fresh baseline.
+            with self._offset_lock:
+                self._refresh_offset()
+                plan = plan_write(self.offset_state, decision.to_offset,
+                                  decision.kind, self.get_now(), self.coexist_cfg)
+                if plan.action != "write":
+                    # Undo the detector's optimistic bookkeeping so the cooldown
+                    # is not spent on something that never happened.
+                    self.detector.offset = decision.from_offset
+                    self.detector.last_adjustment = prev_last_adjustment
+                    self.log(f"HOLD {decision.kind} (nudge {decision.from_offset}"
+                             f"->{decision.to_offset}): {plan.reason}")
+                    self._publish_status(short_count=decision.short_count,
+                                         note=f"held: {plan.reason}")
+                    return
+                self.detector.offset = plan.nudge
+                target_abs = plan.target_total
         if self.dry_run:
             self.log(
-                f"[DRY RUN] would set {OFFSET_ENTITY} offset "
-                f"{decision.from_offset}C -> {decision.to_offset}C - {decision.reason}"
+                f"[DRY RUN] would set {OFFSET_ENTITY} "
+                + (f"to {target_abs}C (baseline {self.offset_state.baseline}C + nudge "
+                   f"{decision.to_offset}C)" if self.coexist else
+                   f"offset {decision.from_offset}C -> {decision.to_offset}C")
+                + f" - {decision.reason}"
             )
             self._publish_status(
                 short_count=decision.short_count,
@@ -376,23 +461,29 @@ class AntiShortCycle(hass.Hass):
             return
 
         remaining = self._safe_float(self.get_state(RATELIMIT_SENSOR))
-        if remaining is not None and remaining < self.ratelimit_floor:
+        if not ratelimit_ok(remaining, self.ratelimit_floor, self.require_ratelimit_signal):
             self.log(
-                f"SKIPPING adjustment to {decision.to_offset}C offset: Onecta "
-                f"rate-limit budget low ({remaining} remaining) - {decision.reason}",
+                f"SKIPPING adjustment to {target_abs}C: Onecta rate-limit budget "
+                f"low or unreadable ({remaining!r} remaining) - {decision.reason}",
                 level="WARNING",
             )
+            if self.coexist:
+                self.detector.offset = decision.from_offset
+                self.detector.last_adjustment = prev_last_adjustment
             return
 
         self.call_service(
             "climate/set_temperature",
             entity_id=OFFSET_ENTITY,
-            temperature=decision.to_offset,
+            temperature=target_abs,
         )
         self._last_write_ts = time.time()
+        if self.coexist:
+            with self._offset_lock:
+                self.offset_state = record_write(self.offset_state, plan, self.get_now())
         self.log(
-            f"Set {OFFSET_ENTITY} offset "
-            f"{decision.from_offset}C -> {decision.to_offset}C - {decision.reason}"
+            f"Set {OFFSET_ENTITY} to {target_abs}C "
+            f"(nudge {decision.from_offset}C -> {decision.to_offset}C) - {decision.reason}"
         )
         self._publish_status(
             short_count=decision.short_count,
@@ -427,6 +518,15 @@ class AntiShortCycle(hass.Hass):
             "post_dhw_blackout_minutes": self.detector.post_dhw_blackout_minutes,
             "require_turndown_cause": "true" if self.detector.require_turndown_cause else "false",
             "current_offset": f"{self.detector.offset:.1f}",
+            "coexist_with_setback": "true" if self.coexist else "false",
+            "baseline_offset": (
+                f"{self.offset_state.baseline:.1f}"
+                if self.offset_state.baseline is not None else "unknown"
+            ),
+            "backoff": (
+                (actuation_block(self.offset_state, self.get_now(), self.coexist_cfg)
+                 .raise_blocked or "none") if self.coexist else "n/a"
+            ),
             "last_adjustment": self.detector.last_adjustment.isoformat()
             if self.detector.last_adjustment
             else "none yet",

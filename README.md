@@ -47,6 +47,9 @@ curve (leaving-water offset) to stop it — automatically, in safe, bounded, rat
 > - **The app does not own its actuator** — the reference installation's own
 >   Onecta setback schedule writes the same offset ~4×/day, and that setback
 >   turns out to *reduce* cycling, so it should be worked with, not replaced.
+>   Coexistence logic (baseline + nudge, back-off around setbacks) is now
+>   implemented and simulation-tested, but **not yet run against the real
+>   schedule** — see [finding 2c](REVIEW.md).
 > - **The reference house is 2.6× oversized** (97 W/K measured against a 6 kW
 >   unit), which bounds how much any control strategy can achieve. See
 >   [the thermal model](docs/house-model.md).

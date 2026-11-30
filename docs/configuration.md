@@ -35,6 +35,44 @@ it's been logging, set `dry_run: false`.
 | `recovery_quiet_hours` | `24` | Quiet period required before stepping the offset back down — matches `adjustment_cooldown_hours` deliberately, see the code comment in `apps.yaml.example` |
 | `ratelimit_floor` | `20` | Skip writes if the cloud gateway's daily call budget is below this |
 | `pause_entity` | *(none)* | Optional `input_boolean` as a manual kill-switch |
+| `coexist_with_setback` | `true` | Treat the entity as external **baseline + our nudge** (see [Setback coexistence](#setback-coexistence)). `max_offset_c`/`min_offset_c`/`step_c` then bound the *nudge*. `false` restores the legacy absolute-offset behaviour |
+| `backoff_after_setback_end_hours` | `3.0` | No raises this long after a setback ends |
+| `backoff_after_setback_start_minutes` | `30` | No raises this long after a setback starts |
+| `backoff_during_setback` | `true` | No raises while the setback is in force |
+| `transition_guard_minutes` | `10` | No writes of any kind this soon after an external change |
+| `offset_max_age_minutes` | `10` | No writes if the offset entity was not read successfully this recently |
+| `settle_seconds` | `120` | How long our own write may take to appear before it is treated as failed |
+| `setback_min_step_c` | `0.5` | External change this large = setback start (drop) / end (rise) |
+| `setback_below_c` | *(none)* | Baseline at/below this counts as in-setback even if the start was missed |
+| `abs_min_offset_c` / `abs_max_offset_c` | `-5.0` / `5.0` | Absolute entity bounds applied after baseline + nudge |
+| `require_ratelimit_signal` | `true` | Skip writes if the Onecta call-budget sensor is unreadable (previously it failed open) |
+
+The coexistence keys are `apps.yaml`-only (no `input_number` helpers).
+
+### Setback coexistence
+
+If another writer (e.g. an Onecta setback schedule) drives
+`climate.altherma_leaving_water_offset` with absolute values, this app does not
+own the entity. With `coexist_with_setback` on it:
+
+1. reads the entity every 60 s and just before every write; a value that is not
+   `baseline + nudge` is an external write, so the baseline is replaced and the
+   app's nudge is dropped (the schedule overwrote it);
+2. classifies a drop of `>= setback_min_step_c` as a setback start and a rise as
+   a setback end (a manual change looks the same and is treated the same);
+3. applies its own change as `baseline + nudge`, always from the latest baseline;
+4. holds off: no writes for `transition_guard_minutes` after any external change;
+   no **raises** during the setback, for `backoff_after_setback_start_minutes`
+   after it starts, or for `backoff_after_setback_end_hours` after it ends
+   (lowers, which move back toward the schedule's value, are still allowed);
+5. fails closed: an unreadable or stale offset, an unreadable rate-limit sensor,
+   or a write still in flight all mean no write. A held decision does not spend
+   the adjustment cooldown.
+
+With the default windows and a 4-transition-a-day schedule, raises are
+effectively limited to the overnight gap. That is deliberate (the post-setback
+period is the least cycling-prone), but it makes the app mostly inert on a house
+like the reference one.
 
 ## Live-adjustable setpoints (no restart needed)
 

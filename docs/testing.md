@@ -8,6 +8,7 @@
 pip install -r requirements.txt
 cd tests
 python3 test_core.py                                    # synthetic unit tests
+python3 test_setback_coexistence.py                     # setback-coexistence simulations (or: pytest tests/)
 EMONCMS_KEY=<your emoncms readkey> python3 replay.py 2026-11-13 2026-11-22   # real-data backtest
 ```
 

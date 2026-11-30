@@ -123,7 +123,7 @@ observed behaviour and look right — but nothing else from this entity should b
 trusted without cross-checking against an independent source (emoncms CT clamp,
 the Onecta-side sensors, or the unit's own installer menu).
 
-## 2c. The app does not own its own actuator — CONFIRMED, SEVERE
+## 2c. The app does not own its own actuator — CONFIRMED, SEVERE; coexistence IMPLEMENTED, UNTESTED ON HARDWARE
 
 > **Reframed 2026-11-30.** The owner confirmed this schedule is deliberate: it
 > is their own setback, configured in the Onecta app. So the *behaviour* is
@@ -186,6 +186,48 @@ schedule would therefore delete the most effective anti-cycling mechanism
 currently operating, in exchange for an algorithm whose benefit is unproven.
 **Prefer options 1 and 2 — work with the schedule.** Full numbers and method
 in [docs/house-model.md](docs/house-model.md).
+
+### Status 2026-11-30 (branch `setback-coexistence`): option 2 implemented
+
+Implemented in `apps/anti_short_cycle/core.py` as pure functions, wired into
+`anti_short_cycle.py`, default on (`coexist_with_setback`), `dry_run` still true:
+
+- The entity is modelled as **baseline (the schedule's) + nudge (ours)**.
+  `observe_offset` treats any reading that is not `baseline + nudge` as an
+  external write: the baseline is replaced and the nudge dropped, because the
+  schedule writes absolutes and has erased it. A drop of >= 0.5 K is a setback
+  start, a rise a setback end.
+- `plan_write` computes every write as `baseline + nudge` from the latest read
+  (the app also re-reads immediately before writing), clamped to absolute
+  bounds. This resolves finding 7 for this mode as well.
+- `actuation_block`: no writes for 10 min after any external change; no
+  raises during the setback, 30 min after it starts, or 3 h after it ends
+  (the least cycling-prone period); lowers are still allowed outside the guard.
+  A held decision does not spend the adjustment cooldown.
+- Fails closed on an unreadable/stale offset (10 min), a write still in
+  flight, and (new) an unreadable Onecta rate-limit sensor.
+- `tests/test_setback_coexistence.py` simulates the measured 4-transition day,
+  exact races between a cycling episode and a transition, dropped writes, and
+  unreadable reads.
+
+**Not verified, and what the tests cannot tell us:**
+
+- The simulation encodes my *assumption* that the Onecta schedule writes
+  absolute values and wipes the nudge. The 24 h history is consistent with it
+  but it has never been tested by actually applying a nudge across a real
+  transition. If Onecta instead only writes on change, or the cloud applies a
+  stale value later, the transition guard may be too short.
+- Setback detection is from the entity value only; a manual change is
+  indistinguishable and gets the same backoff. If the app starts mid-setback it
+  cannot know (set `setback_below_c` to cover this).
+- A nudge applied before an AppDaemon restart is indistinguishable from the
+  baseline afterwards and would be adopted as such (finding 6 territory).
+- Consequence of the default windows: with this schedule raises are possible
+  essentially only overnight (~22:00-07:30), so the app will be mostly inert.
+  Whether that is the right trade is exactly finding 14's question; the 3 h
+  post-setback figure comes from 31 events on one house.
+- Untested on hardware or live in AppDaemon (the wiring in
+  `anti_short_cycle.py` is syntax-checked only; the pure logic has the tests).
 
 ## 3. Backtest and live detector use different input signals — CONFIRMED
 
@@ -673,7 +715,9 @@ resolve.
 5. **Cross-check any ESPAltherma register before relying on it** (finding 2b).
    The two the app depends on look right, but the entity has already produced
    three demonstrably wrong readings in one session.
-6. **Decide the actuator-ownership question** (finding 2c), preferring an
+6. **Decide the actuator-ownership question** (finding 2c) — **implemented
+   2026-11-30 as option 2 (baseline + nudge, back off around setbacks); needs a
+   dry-run shakedown across real setback transitions.** Preferring an
    option that works *with* the owner's setback rather than replacing it.
 7. **Close the cost/benefit arithmetic** (findings 11 and 14). On a 2.6×
    oversized unit this may be the finding that decides whether the project is

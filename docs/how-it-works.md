@@ -82,6 +82,10 @@ that paper's own measured results.
 - Bounded offset range (`min_offset_c` / `max_offset_c`), bounded step size,
   and a cooldown between any two adjustments — it cannot run away.
 - Never writes anything while `dry_run: true`.
+- Does not own the offset entity exclusively: with `coexist_with_setback` it
+  tracks the external baseline, applies its change as a delta, and backs off
+  around setback transitions. See [Configuration](configuration.md#setback-coexistence).
+  Untested on hardware.
 - Checks the Onecta daily rate-limit budget before every write and skips
   (logging why) if it's running low.
 - Optional `pause_entity` config key (an `input_boolean`) as a manual
