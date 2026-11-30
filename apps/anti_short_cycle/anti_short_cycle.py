@@ -81,6 +81,14 @@ OUTDOOR_ATTR = "Outdoor air temp."
 DEFROST_ATTR = "Defrost Operation"
 ROOM_TEMP_ATTR = "Indoor ambient temp (R1T)"
 ROOM_SETPOINT_ATTR = "Room Setpoint"
+# Start/stop authority. On the reference system control_mode = roomTemperature,
+# so the room controller (Madoka) decides *whether* the unit runs and the
+# weather-dependent curve only decides *how hot* the water is. A stop with the
+# thermostat already open is the room reaching target, which raising the curve
+# makes worse, not better - so the cause has to be read, not assumed.
+# See REVIEW.md finding 1.
+THERMOSTAT_ATTR = "Thermostat ON/OFF"
+DEMAND_ATTR = "Demand Signal"
 
 ROOM_GAP_MONITOR_ENTITY = "input_boolean.asc_monitor_room_gap"
 OUTDOOR_MONITOR_ENTITY = "input_boolean.asc_monitor_outdoor_temp"
@@ -142,6 +150,8 @@ class AntiShortCycle(hass.Hass):
             min_offset_c=float(cfg.get("min_offset_c", 0.0)),
             adjustment_cooldown_hours=float(cfg.get("adjustment_cooldown_hours", 24)),
             recovery_quiet_hours=float(cfg.get("recovery_quiet_hours", 48)),
+            post_dhw_blackout_minutes=float(cfg.get("post_dhw_blackout_minutes", 20)),
+            require_turndown_cause=bool(cfg.get("require_turndown_cause", True)),
         )
         starting_offset = self._safe_float(
             self.get_state(OFFSET_ENTITY, attribute="temperature")
@@ -203,15 +213,16 @@ class AntiShortCycle(hass.Hass):
         mode = self.get_state(ALTHERMA_SENSOR, attribute=MODE_ATTR)
         outdoor = self._safe_float(self.get_state(ALTHERMA_SENSOR, attribute=OUTDOOR_ATTR))
         defrost = self.get_state(ALTHERMA_SENSOR, attribute=DEFROST_ATTR) == "ON"
+        thermostat = self._read_thermostat()
 
         if self.pause_entity and self.get_state(self.pause_entity) != "on":
             # Still track runs while paused so the window is warm if re-enabled,
             # just don't act on new decisions.
-            self.detector.on_freq_sample(now, freq, mode, outdoor, defrost)
+            self.detector.on_freq_sample(now, freq, mode, outdoor, defrost, thermostat)
             self._publish_status(short_count=self.detector.short_count(), **self._last_warning_attrs)
             return
 
-        self.detector.on_freq_sample(now, freq, mode, outdoor, defrost)
+        self.detector.on_freq_sample(now, freq, mode, outdoor, defrost, thermostat)
         self._publish_status(short_count=self.detector.short_count(), **self._last_warning_attrs)
 
         new_decisions = self.detector.decisions[self._applied_decisions:]
@@ -233,11 +244,35 @@ class AntiShortCycle(hass.Hass):
         self.detector.note_conditions(
             self.get_state(ALTHERMA_SENSOR, attribute=MODE_ATTR),
             self.get_state(ALTHERMA_SENSOR, attribute=DEFROST_ATTR) == "ON",
+            self._read_thermostat(),
         )
         self._last_warning_attrs = self._sample_early_warnings()
         self._publish_status(
             short_count=self.detector.short_count(), **self._last_warning_attrs
         )
+
+    def _read_thermostat(self) -> bool | None:
+        """Is the room controller currently calling for heat?
+
+        Returns True (calling), False (satisfied), or None if neither signal is
+        readable - in which case the detector declines to classify, and with
+        `require_turndown_cause` on it will not count the stop. Failing closed
+        is deliberate: acting on an unclassified stop is exactly the runaway
+        described in REVIEW.md finding 1.
+
+        Either signal being ON is read as calling for heat. They normally agree;
+        `Demand Signal` is the one the outdoor unit actually acts on, while
+        `Thermostat ON/OFF` is the room controller's own contact, so taking the
+        OR means a momentary disagreement during a transition cannot be
+        misread as 'satisfied'."""
+        values = [
+            self.get_state(ALTHERMA_SENSOR, attribute=attr)
+            for attr in (THERMOSTAT_ATTR, DEMAND_ATTR)
+        ]
+        readable = [v for v in values if isinstance(v, str) and v.strip()]
+        if not readable:
+            return None
+        return any(v.strip().upper() in ("ON", "TRUE", "1") for v in readable)
 
     def _sync_offset_from_ha(self):
         """Keep the detector's idea of the current offset tied to reality.
@@ -380,6 +415,17 @@ class AntiShortCycle(hass.Hass):
             "rolling_window_hours": self.detector.rolling_window_hours,
             "short_run_threshold": self.detector.short_run_threshold,
             "runs_in_window": len(self.detector.runs) or "0",
+            # short_runs_actionable is what the threshold is compared against;
+            # short_runs_all is every short run whatever stopped it. The gap
+            # between them is how much apparent cycling is thermostat-driven
+            # and therefore not something this app can fix.
+            "short_runs_actionable": str(self.detector.short_count()),
+            "short_runs_all": str(self.detector.short_count_raw()),
+            "stop_causes": ", ".join(
+                f"{k}={v}" for k, v in self.detector.cause_counts().items()
+            ),
+            "post_dhw_blackout_minutes": self.detector.post_dhw_blackout_minutes,
+            "require_turndown_cause": "true" if self.detector.require_turndown_cause else "false",
             "current_offset": f"{self.detector.offset:.1f}",
             "last_adjustment": self.detector.last_adjustment.isoformat()
             if self.detector.last_adjustment

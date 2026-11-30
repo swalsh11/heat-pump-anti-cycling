@@ -46,12 +46,25 @@ runaway failure mode — and it is consistent with the backtest result where the
 offset marches to the +5°C ceiling in five days and never recovers.
 
 Both signals needed to separate the two cases are already on the same
-ESPAltherma entity the app polls (`Thermostat ON/OFF`, `Demand Signal`) and
-are **not used**.
+ESPAltherma entity the app polls (`Thermostat ON/OFF`, `Demand Signal`).
 
 **This is the finding that matters most.** Until runs are classified by
 termination cause, there is no evidence the app's premise applies to this
 house at all.
+
+> **Code fixed 2026-11-30, field validation still outstanding.**
+> `core.ShortCycleDetector` now latches the thermostat/demand signal on every
+> sample and classifies each stop as `turndown`, `thermostat` or `unknown`.
+> Only `turndown` stops count toward the threshold, and `unknown` *fails
+> closed* — no signal means no action, because acting on an unclassified stop
+> is precisely the runaway above. `require_turndown_cause: false` opts out for
+> installations where the unit's own LWT logic holds start/stop authority and
+> there is no thermostat to read. The status sensor now exposes
+> `short_runs_actionable` alongside `short_runs_all` and a `stop_causes`
+> breakdown, so the share of cycling this app *cannot* fix is visible rather
+> than assumed. What this does **not** yet establish is the real-world split
+> between the two causes on this house — that still needs a cold-day QA run
+> (see "Live QA, 2026-11-30" below).
 
 ## 2. ~~A cheaper, better lever is being ignored~~ — RETRACTED
 
@@ -112,6 +125,13 @@ the Onecta-side sensors, or the unit's own installer menu).
 
 ## 2c. The app does not own its own actuator — CONFIRMED, SEVERE
 
+> **Reframed 2026-11-30.** The owner confirmed this schedule is deliberate: it
+> is their own setback, configured in the Onecta app. So the *behaviour* is
+> correct and there is no misconfiguration to fix — the conflict is purely
+> architectural, two intentional writers on one entity. The resolution options
+> below stand, but their ranking has changed now that the setback has been
+> measured (see the end of this finding).
+
 The Onecta schedule (`select.altherma_climatecontrol_schedule = "User defined 1"`)
 **actively writes the leaving-water offset on a timetable.** From 24 h of
 `climate.altherma_leaving_water_offset` history on the reference system:
@@ -153,6 +173,20 @@ question, not a bug fix. Options, roughly in order of preference:
 Until one of these is chosen, measured results from the live app will be
 confounded by schedule transitions.
 
+**Ranking, after measuring the setback (2026-11-30).** Option 3 looked
+cheapest until the schedule was analysed, and is now the worst of the three.
+Over 31 setback events: the setback is **energy-neutral** (≈ +0.02 kWh
+electricity per event — it costs marginally more than it saves, well inside
+the noise), but the first three hours after a setback ends is the **least**
+cycling-prone running this heat pump does — 33.3% short runs vs 48.8% at all
+other times, median run 25 min vs 10 min. The thermal deficit a setback
+creates is the only thing on this house that reliably generates enough demand
+to hold a 2.6×-oversized compressor above its turndown floor. Retiring the
+schedule would therefore delete the most effective anti-cycling mechanism
+currently operating, in exchange for an algorithm whose benefit is unproven.
+**Prefer options 1 and 2 — work with the schedule.** Full numbers and method
+in [docs/house-model.md](docs/house-model.md).
+
 ## 3. Backtest and live detector use different input signals — CONFIRMED
 
 The README claims the backtest "replays the exact same `core.ShortCycleDetector`
@@ -168,10 +202,35 @@ as "off" and manufactures phantom short cycles the live detector would never
 see. (The separate minimum-modulation analysis had to drop the threshold to
 150 W to find real floor-holding runs at all.)
 
-Consequence: **the headline backtest result — "pegs at +5°C within five
-days" — is probably inflated**, and may be partly an artifact of threshold
-choice rather than real cycling. It needs re-running at a 150 W threshold
-before any conclusion is drawn from it.
+Consequence: the short-run *counts* this backtest reports are not trustworthy
+in absolute terms.
+
+> **Measured 2026-11-30 — and the conclusion is half right.** `replay.py`
+> gained a `--sweep` mode that replays one fetch at several thresholds. Over
+> 2026-11-14 → 11-24:
+>
+> | on-threshold | runs | short | short % | decisions | final offset |
+> |---|---|---|---|---|---|
+> | 100 W | 273 | 139 | 50.9% | 5 | +5.0 °C |
+> | 150 W | 272 | 138 | 50.7% | 5 | +5.0 °C |
+> | 200 W | 271 | 137 | 50.6% | 5 | +5.0 °C |
+> | 300 W | 579 | 410 | 70.8% | 5 | +5.0 °C |
+> | 500 W | 1015 | 908 | 89.5% | 5 | +5.0 °C |
+>
+> **The count claim is confirmed and is worse than stated**: at 500 W the
+> backtest sees 908 short runs where a 150 W threshold sees 138, and the short
+> share inflates from 51% to 90%. Anything quantitative taken from the old
+> 500 W default is void. The default is now 150 W.
+>
+> **The "pegs at +5 °C" claim is NOT a threshold artifact, and the earlier
+> suspicion that it was is withdrawn.** The offset reaches the ceiling in five
+> raises at *every* threshold from 100 W to 500 W. The runaway is therefore
+> caused by the missing stop-cause classification (finding 1) and nothing else
+> — exactly as finding 1 predicts, since with classification disabled every
+> stop counts, including the thermostat-driven ones that raising the curve
+> makes worse. `replay.py` must disable `require_turndown_cause` to run at all,
+> because emoncms carries no thermostat signal; its output is now labelled as
+> an upper bound on live behaviour rather than a prediction of it.
 
 ## 4. Defrost is not handled — CONFIRMED (code), but LOW IMPACT
 
@@ -259,6 +318,78 @@ Sakellari's 1-2% for inverter ASHPs, **+5°C is a net loss of ~10%**.
 The app is currently live, with `dry_run: false`, writing to a real heat pump,
 on a premise that has not been validated on this machine.
 
+## 13. Post-DHW recovery runs are counted as cycling — CONFIRMED, FIXED
+
+Found by inspecting a single day's samples (2026-11-30) rather than by reading
+the code, which is why the earlier mid-run DHW fix missed it.
+
+That day had exactly four runs the detector would have called short cycles:
+04:58, 05:50, 06:33 and 06:41. Only **two were real**, and both were the
+direct aftermath of a DHW run:
+
+```
+06:25-06:28  DHW, flow 51-52C, 2.6 kW electrical
+06:29        DHW ends, 3-way valve returns to space heating
+06:33-06:37  4 min run, flow overshoots to 33.7 vs a 32.2 setpoint, stops
+06:41-06:45  4 min run, same thing
+06:49-07:53  65 min clean modulating run, same outdoor temp, same setpoint
+```
+
+The circuit was still full of tank-temperature water, so the unit started,
+overshot its leaving-water setpoint within a few minutes and stopped. Fifteen
+minutes later, under materially identical conditions, it ran for over an hour.
+Nothing about turndown caused those two stops.
+
+Critically, **`I/U operation mode` reads `Heating` and `Defrost Operation` is
+off for the entire duration of both runs**, so neither the original run-start
+DHW check nor the mid-run exclusion added earlier catches them. Only elapsed
+time since the DHW run ended distinguishes them.
+
+Of the other two: 04:58 and 05:50 were not stops at all, but single samples
+dipping below the analysis power threshold mid-run — finding 3 again.
+
+So on this day the detector would have seen 4 short runs against a threshold
+of 4 and **raised the curve, with the true count being zero.**
+
+**Fixed:** `post_dhw_blackout_minutes` (default 20) excludes any run starting
+within that window of a DHW run ending. The blackout is keyed strictly on DHW
+runs, never on excluded runs generally, so a cycling spell cannot ratchet the
+window forward and suppress real detections. Tests
+`test_post_dhw_recovery_runs_excluded` and
+`test_short_runs_count_again_after_blackout_expires` cover both halves.
+
+## 14. The real cause is oversizing, and this app treats a symptom — CONFIRMED
+
+Measured from 45 days of this house's own data (method and caveats in
+[docs/house-model.md](docs/house-model.md)):
+
+| | |
+|---|---|
+| Heat loss coefficient | **97 W/K** |
+| Time constant | **~67 h** |
+| Design heat loss (−3 °C / 21 °C) | **2.33 kW** |
+| Installed capacity | 6.0 kW |
+| **Oversize factor** | **2.6×** |
+
+Minimum sustained electrical draw is ~250–400 W, which at the measured COP is
+~1.4–2.2 kW of heat — already 60–95% of the *design-day* load, and roughly
+double the load at 12 °C outdoor. The compressor physically cannot modulate
+down to what this house needs for most of the heating season, and the measured
+run-length distribution follows precisely: 70% of runs are short at 14–20 °C
+outdoor, 45% at 11–14 °C, 30% at 2–5 °C.
+
+This does not make the app pointless — shifting *where* the house sits in that
+distribution is a real effect, and the 8–16 °C band is where most of the
+heating season lives in this climate. But it bounds the achievable benefit, and
+it means the honest framing is "reduces cycling in the mild band", never
+"fixes short cycling". The interventions that would actually fix it are volume
+(buffer tank) or hardware, neither of which is a control problem.
+
+It also means **the README's efficiency claims should be read as upper
+bounds**, and finding 11 (cost/benefit never closed) is now the most
+commercially important open item: a 2.6× oversized unit on a 97 W/K house may
+simply have a cycling floor that no curve adjustment can reach.
+
 ## 12. Minor
 
 - `min_offset_c` / `max_offset_c` are read live from sliders with no
@@ -287,21 +418,63 @@ Credit where due — the following were tested and work:
 - **Safety bounds, dry-run default, and the live-config plumbing** all behave as
   documented.
 
+## Live QA, 2026-11-30 — inconclusive, and why
+
+`tests/qa_curve_response.py` was run observe-only, 08:10–12:33, three 90-minute
+phases (A-baseline / B-induce / C-correct), inside a clean window between
+Onecta schedule transitions.
+
+```
+phase         runs  short  short%   mean  turndn  tstat    LWsp
+A-baseline       0      0    None   None       0      0   29.03
+B-induce         1      0     0.0   19.5       0      0    28.70
+C-correct        0      0    None   None       0      0    28.70
+```
+
+**Result: no usable data.** The preflight warned of exactly this —
+`room thermostat is not calling for heat. If it stays off there will be no runs
+to measure at all` — and it stayed off. Outdoor was 11.5–12.5 °C all day and
+the room sat 0.6–2.2 K *above* its 19 °C setpoint, so there was no demand to
+perturb. The single run recorded was DHW.
+
+This is a property of the test design worth stating plainly: **the A/B/C
+experiment requires heating demand it cannot create.** On a 97 W/K house
+(finding 14) mild days produce no demand at all. The harness should either
+refuse to start when the thermostat is open and the forecast is mild, or be
+given the ability to raise the room setpoint to manufacture load — the latter
+being a much more invasive thing for a test to do, and not currently in scope.
+
+Until an armed run completes on a genuinely cold day, **the app's core causal
+claim remains untested on real hardware.** The actuator chain is proven
+(see "What *is* verified and solid"); the response of cycling behaviour to a
+curve change is not.
+
 ## Recommended order of work
 
-1. **Stop raising until termination cause is classified** (finding 1). Add
-   `Thermostat ON/OFF` / `Demand Signal` / `Defrost Operation` to the run
-   record and only count turndown-driven stops. Until then, consider returning
-   to `dry_run: true`.
-2. **Run the QA experiment** in `tests/qa_curve_response.py` — it tests the
-   causal claim in both directions on the real machine.
-3. **Re-run the backtest at a 150 W threshold** (finding 3) and see whether the
-   ceiling-pegging result survives.
-4. **Fix the restart amnesia and the stale-offset read** (findings 6, 7) — both
-   are small, contained code changes.
+Items struck through are done; the numbering is kept so earlier notes still
+resolve.
+
+1. ~~**Stop raising until termination cause is classified** (finding 1).~~
+   **Done 2026-11-30** — stop-cause classification added, fails closed on an
+   unreadable signal. Still needs field validation.
+2. **Run the QA experiment** in `tests/qa_curve_response.py` — attempted
+   2026-11-30, inconclusive for lack of heating demand (see above). **Retry on
+   the first day with a sustained outdoor temperature below ~8 °C** and a room
+   that is actually calling for heat.
+3. ~~**Re-run the backtest at a 150 W threshold** (finding 3).~~
+   **Done 2026-11-30** — counts were badly inflated, but the ceiling-pegging
+   result survives at every threshold. See the sweep table in finding 3.
+4. ~~**Fix the restart amnesia and the stale-offset read** (findings 6, 7).~~
+   Stale-offset read done; **finding 6 (restart clears the cooldown) is still
+   open.**
 5. **Cross-check any ESPAltherma register before relying on it** (finding 2b).
    The two the app depends on look right, but the entity has already produced
    three demonstrably wrong readings in one session.
+6. **Decide the actuator-ownership question** (finding 2c), preferring an
+   option that works *with* the owner's setback rather than replacing it.
+7. **Close the cost/benefit arithmetic** (findings 11 and 14). On a 2.6×
+   oversized unit this may be the finding that decides whether the project is
+   worth finishing in its current form.
 
 Note that there is **no cheap lever waiting to be found here** — widening ΔT
 was the obvious candidate and it costs the same ~2.5%/K in flow temperature

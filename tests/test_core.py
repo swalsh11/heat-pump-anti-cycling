@@ -8,22 +8,28 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "apps" / "anti_short_cycle"))
-from core import ShortCycleDetector
+from core import (CAUSE_THERMOSTAT, CAUSE_TURNDOWN, CAUSE_UNKNOWN,
+                  ShortCycleDetector)
 
 T0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
 
-def run(detector, events):
-    """events: list of (minutes_from_T0, freq, mode, outdoor)"""
+def run(detector, events, thermostat=True):
+    """events: list of (minutes_from_T0, freq, mode, outdoor)
+
+    `thermostat` defaults to True (room still calling for heat) so that stops
+    classify as turndown-driven - the case the app is designed for. Pass False
+    to model a thermostat-satisfied stop, or None for an unreadable signal."""
     for mins, freq, mode, outdoor in events:
-        detector.on_freq_sample(T0 + timedelta(minutes=mins), freq, mode, outdoor)
+        detector.on_freq_sample(T0 + timedelta(minutes=mins), freq, mode, outdoor,
+                                thermostat=thermostat)
 
 
-def short_run(detector, start_min, duration_min=3, mode="Heating"):
+def short_run(detector, start_min, duration_min=3, mode="Heating", thermostat=True):
     run(detector, [
         (start_min, 50, mode, 5.0),
         (start_min + duration_min, 0, mode, 5.0),
-    ])
+    ], thermostat=thermostat)
 
 
 def test_no_action_below_threshold():
@@ -83,8 +89,13 @@ def test_defrost_midrun_excluded():
 
 
 def test_clean_run_still_counts_after_exclusion_reset():
-    """The exclusion flag must not leak from one run into the next."""
-    d = ShortCycleDetector(short_run_threshold=4, rolling_window_hours=3)
+    """The exclusion flag must not leak from one run into the next.
+
+    Blackout disabled here so this tests only flag leakage - the post-DHW
+    blackout has its own tests below, and would otherwise also suppress the
+    first of the clean runs and confound this one."""
+    d = ShortCycleDetector(short_run_threshold=4, rolling_window_hours=3,
+                           post_dhw_blackout_minutes=0)
     # one DHW-contaminated run first
     run(d, [(0, 50, "Heating", 5.0)])
     run(d, [(1, 50, "DHW", 5.0)])
@@ -95,6 +106,90 @@ def test_clean_run_still_counts_after_exclusion_reset():
         short_run(d, 20 + i * 20)
     assert d.short_count() == 4, "clean runs after an excluded one must count"
     print("ok: clean_run_still_counts_after_exclusion_reset")
+
+
+def test_post_dhw_recovery_runs_excluded():
+    """Short runs in the minutes after a DHW run are tank-residual-heat
+    artefacts, not cycling. Reference house 2026-11-30: DHW ended 06:29, then
+    4-minute runs at 06:33 and 06:41, then a clean 65-minute run from 06:49
+    under identical outdoor/room conditions. Those short runs carry
+    mode == "Heating" and defrost off throughout, so only elapsed-time-since-DHW
+    can exclude them."""
+    d = ShortCycleDetector(short_run_threshold=4, rolling_window_hours=3,
+                           post_dhw_blackout_minutes=20)
+    # a DHW run ending at t=30
+    run(d, [(0, 50, "DHW", 12.0), (30, 0, "DHW", 12.0)])
+    # four short runs inside the blackout window
+    for i in range(4):
+        short_run(d, 34 + i * 4, duration_min=2)
+    assert d.short_count() == 0, "post-DHW recovery runs must not count"
+    assert len(d.decisions) == 0
+    print("ok: post_dhw_recovery_runs_excluded")
+
+
+def test_short_runs_count_again_after_blackout_expires():
+    """The blackout must expire, and must not be extended by the excluded runs
+    themselves - otherwise one DHW call would suppress detection indefinitely
+    through a whole cycling spell."""
+    d = ShortCycleDetector(short_run_threshold=4, rolling_window_hours=3,
+                           post_dhw_blackout_minutes=20)
+    run(d, [(0, 50, "DHW", 12.0), (30, 0, "DHW", 12.0)])
+    for i in range(3):                      # inside blackout, ignored
+        short_run(d, 34 + i * 4, duration_min=2)
+    for i in range(4):                      # well past it, must count
+        short_run(d, 60 + i * 10, duration_min=2)
+    assert d.short_count() == 4, f"expected 4 countable, got {d.short_count()}"
+    assert len(d.decisions) == 1
+    print("ok: short_runs_count_again_after_blackout_expires")
+
+
+def test_thermostat_stops_not_counted():
+    """A stop with the thermostat already satisfied is the room reaching target.
+    Raising flow temp SHORTENS that on-period, so counting it would make the app
+    chase its own tail up to the ceiling (REVIEW.md finding 1)."""
+    d = ShortCycleDetector(short_run_threshold=4, rolling_window_hours=3)
+    for i in range(10):
+        short_run(d, i * 15, thermostat=False)
+    assert d.short_count() == 0, "thermostat-driven stops must not be actionable"
+    assert d.short_count_raw() == 10, "but they must still be visible"
+    assert d.cause_counts()[CAUSE_THERMOSTAT] == 10
+    assert len(d.decisions) == 0
+    print("ok: thermostat_stops_not_counted")
+
+
+def test_unknown_cause_fails_closed():
+    """No thermostat signal = no classification = no action. Failing closed is
+    deliberate; acting on an unclassified stop is the runaway case."""
+    d = ShortCycleDetector(short_run_threshold=4, rolling_window_hours=3)
+    for i in range(10):
+        short_run(d, i * 15, thermostat=None)
+    assert d.short_count() == 0
+    assert d.cause_counts()[CAUSE_UNKNOWN] == 10
+    assert len(d.decisions) == 0
+    print("ok: unknown_cause_fails_closed")
+
+
+def test_require_turndown_cause_can_be_disabled():
+    """Opt-out for installations where the unit's own LWT logic holds start/stop
+    authority (control_mode = leavingWaterTemperature), so every stop is a
+    turndown stop and there is no thermostat signal to read."""
+    d = ShortCycleDetector(short_run_threshold=4, rolling_window_hours=3,
+                           require_turndown_cause=False)
+    for i in range(5):
+        short_run(d, i * 20, thermostat=None)
+    assert d.short_count() == 5
+    assert len(d.decisions) == 1
+    print("ok: require_turndown_cause_can_be_disabled")
+
+
+def test_turndown_stops_are_classified():
+    d = ShortCycleDetector(short_run_threshold=4, rolling_window_hours=3)
+    for i in range(5):
+        short_run(d, i * 20, thermostat=True)
+    assert d.cause_counts()[CAUSE_TURNDOWN] == 5
+    assert all(r.cause == CAUSE_TURNDOWN for r in d.runs)
+    assert d.decisions[0].kind == "raise"
+    print("ok: turndown_stops_are_classified")
 
 
 def test_bounded_at_max_offset():
@@ -134,6 +229,12 @@ if __name__ == "__main__":
     test_dhw_midrun_excluded()
     test_defrost_midrun_excluded()
     test_clean_run_still_counts_after_exclusion_reset()
+    test_post_dhw_recovery_runs_excluded()
+    test_short_runs_count_again_after_blackout_expires()
+    test_thermostat_stops_not_counted()
+    test_unknown_cause_fails_closed()
+    test_require_turndown_cause_can_be_disabled()
+    test_turndown_stops_are_classified()
     test_bounded_at_max_offset()
     test_recovers_after_quiet_period()
     print("all tests passed")

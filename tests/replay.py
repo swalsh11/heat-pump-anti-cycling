@@ -12,11 +12,32 @@ This mirrors the project's own documented split between a live detector
 
 Usage:
     EMONCMS_KEY=<readkey> python3 replay.py 2026-11-14 2026-11-20
+    EMONCMS_KEY=<readkey> python3 replay.py 2026-11-14 2026-11-20 --threshold 150
+    EMONCMS_KEY=<readkey> python3 replay.py 2026-11-14 2026-11-20 --sweep
 
 Produces, in ../graphs/:
     short_cycling_backtest.png  - daily short-run count + detector decisions
     offset_over_time.png        - the leaving-water-offset the algorithm
                                    would have applied, overlaid on outdoor temp
+
+TWO IMPORTANT LIMITATIONS of this backtest, both documented in REVIEW.md:
+
+1. **It infers compressor-on from total electrical power, not inverter Hz.**
+   The live detector reads `INV frequency 1 (rps) > 0` from ESPAltherma; this
+   reads `total_electric_Power > --threshold`. These segment runs very
+   differently, because sustained minimum-modulation running on the reference
+   house draws only ~250-400 W. The original 500 W default therefore read
+   genuine low-modulation running as "off" and manufactured phantom short
+   cycles. Measured on 2026-11-30, the same day's data yields 2 short runs at
+   150 W, 4 at 300 W and 17 at 500 W - the threshold dominates the result.
+   The default here is now 150 W; use `--sweep` to see the sensitivity for
+   any window before trusting a number from it.
+
+2. **It cannot classify stop cause,** because the emoncms feeds carry no
+   thermostat/demand signal. The live app refuses to act on an unclassified
+   stop (`require_turndown_cause`, REVIEW.md finding 1); this backtest has to
+   disable that check to produce any output at all. So its decisions are an
+   upper bound on what the live app would do, never a prediction of it.
 """
 
 from __future__ import annotations
@@ -32,7 +53,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "apps" / "anti_s
 from core import ShortCycleDetector  # noqa: E402
 
 FEEDS = {"pw": 489807, "od": 532720, "dhw": 532710}
-POWER_ON_THRESHOLD_W = 500  # matches analyze.py's existing compressor-on proxy
+# Was 500 W (analyze.py's original compressor-on proxy). Lowered to 150 W: at
+# 500 W this reads minimum-modulation running as "off" and invents short cycles
+# that never happened. See the module docstring and REVIEW.md finding 3.
+POWER_ON_THRESHOLD_W = 150
 
 
 def fetch_feed(feed_id: int, start: datetime, end: datetime, apikey: str):
@@ -67,25 +91,53 @@ def ffill(series):
     return out
 
 
-def run_backtest(start_str: str, end_str: str, apikey: str):
+def fetch_window(start_str: str, end_str: str, apikey: str):
     start = datetime.fromisoformat(start_str).replace(tzinfo=timezone.utc)
     end = datetime.fromisoformat(end_str).replace(tzinfo=timezone.utc)
+    return {
+        "pw": fetch_feed(FEEDS["pw"], start, end, apikey),
+        "od": ffill(fetch_feed(FEEDS["od"], start, end, apikey)),
+        "dhw": ffill(fetch_feed(FEEDS["dhw"], start, end, apikey)),
+    }
 
-    pw = fetch_feed(FEEDS["pw"], start, end, apikey)
-    od = ffill(fetch_feed(FEEDS["od"], start, end, apikey))
-    dhw = ffill(fetch_feed(FEEDS["dhw"], start, end, apikey))
 
-    detector = ShortCycleDetector()
+def run_backtest(start_str: str, end_str: str, apikey: str,
+                 threshold_w: float = POWER_ON_THRESHOLD_W,
+                 prefetched: dict | None = None):
+    data = prefetched if prefetched is not None else fetch_window(start_str, end_str, apikey)
+    pw, od, dhw = data["pw"], data["od"], data["dhw"]
+
+    # require_turndown_cause is off because emoncms carries no thermostat or
+    # demand signal - there is nothing here to classify a stop with. This makes
+    # the backtest an upper bound on the live app's activity, not a prediction
+    # of it. See limitation 2 in the module docstring.
+    detector = ShortCycleDetector(require_turndown_cause=False)
     samples = []  # (datetime, short_count, offset) for plotting
+
+    # The detector prunes its window as it goes, so `detector.runs` at the end
+    # only describes the final few hours. Totals over the whole replay have to
+    # be accumulated as runs are completed.
+    totals = {"runs": 0, "short": 0}
+    last_counted_end = None
 
     for i, (t_ms, watts) in enumerate(pw):
         now = datetime.fromtimestamp(t_ms / 1000, tz=timezone.utc)
         outdoor = od[i] if i < len(od) else None
         mode = "DHW" if (i < len(dhw) and dhw[i]) else "Heating"
-        on_signal = watts if (watts is not None and watts > POWER_ON_THRESHOLD_W) else 0
+        on_signal = watts if (watts is not None and watts > threshold_w) else 0
         detector.on_freq_sample(now, on_signal, mode, outdoor)
+        # A newly completed run is always the rightmost entry, and run ends are
+        # strictly increasing, so comparing against the last end we tallied
+        # counts each run exactly once regardless of pruning.
+        if detector.runs:
+            newest = detector.runs[-1]
+            if last_counted_end is None or newest.end > last_counted_end:
+                last_counted_end = newest.end
+                totals["runs"] += 1
+                totals["short"] += 1 if newest.is_short else 0
         samples.append((now, detector.short_count(), detector.offset))
 
+    detector.replay_totals = totals
     return detector, samples
 
 
@@ -141,21 +193,53 @@ def make_plots(detector: ShortCycleDetector, samples, outdir: Path):
     plt.close(fig)
 
 
-if __name__ == "__main__":
-    if len(sys.argv) < 3:
+SWEEP_THRESHOLDS = (100, 150, 200, 300, 500)
+
+
+def main(argv):
+    if len(argv) < 3:
         print(__doc__)
-        sys.exit(1)
+        return 1
 
     apikey = os.environ.get("EMONCMS_KEY")
     if not apikey:
         print("Set EMONCMS_KEY env var to your emoncms readkey.")
-        sys.exit(1)
+        return 1
 
-    detector, samples = run_backtest(sys.argv[1], sys.argv[2], apikey)
+    start_str, end_str = argv[1], argv[2]
+    sweep = "--sweep" in argv
+    threshold = POWER_ON_THRESHOLD_W
+    if "--threshold" in argv:
+        threshold = float(argv[argv.index("--threshold") + 1])
 
-    print(f"Replayed {len(samples)} samples, "
+    data = fetch_window(start_str, end_str, apikey)
+
+    if sweep:
+        # Fetch once, replay many: the point of the sweep is to show how much
+        # of the headline result is the threshold rather than the house.
+        print(f"Threshold sensitivity, {start_str} to {end_str}")
+        print(f"{'thr(W)':>7}  {'runs':>6}  {'short':>6}  {'short%':>7}  "
+              f"{'decisions':>9}  {'final offset':>12}")
+        for thr in SWEEP_THRESHOLDS:
+            det, _ = run_backtest(start_str, end_str, apikey,
+                                  threshold_w=thr, prefetched=data)
+            t = det.replay_totals
+            pct = (100.0 * t["short"] / t["runs"]) if t["runs"] else 0.0
+            print(f"{thr:>7.0f}  {t['runs']:>6d}  {t['short']:>6d}  {pct:>6.1f}%  "
+                  f"{len(det.decisions):>9d}  {det.offset:>11.1f}C")
+        print("\nIf these rows disagree materially, the backtest is measuring "
+              "the threshold, not the heat pump. See REVIEW.md finding 3.")
+        return 0
+
+    detector, samples = run_backtest(start_str, end_str, apikey,
+                                     threshold_w=threshold, prefetched=data)
+
+    print(f"Replayed {len(samples)} samples at a {threshold:.0f} W on-threshold, "
           f"{sum(1 for r in detector.runs if r.is_short)} short runs "
           f"currently in final window.")
+    print("NOTE: stop-cause classification is disabled in this backtest "
+          "(no thermostat signal in emoncms) - decisions below are an upper "
+          "bound on live behaviour, not a prediction of it.")
     print(f"Decisions made: {len(detector.decisions)}")
     for d in detector.decisions:
         print(f"  {d.time.isoformat()}  {d.kind:5s}  "
@@ -163,3 +247,8 @@ if __name__ == "__main__":
 
     make_plots(detector, samples, Path(__file__).resolve().parent.parent / "graphs")
     print("Graphs written to ../graphs/")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

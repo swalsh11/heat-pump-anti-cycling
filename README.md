@@ -27,12 +27,21 @@ Companion to [heat-pump-design-skill](https://github.com/swalsh11/heat-pump-desi
 >
 > This is an active research project, not a finished integration. It is
 > currently running in `dry_run` on its only installation while open design
-> questions are settled. **[REVIEW.md](REVIEW.md) documents known gaps**,
-> including two that block correct operation: the app does not own its own
-> actuator (an Onecta schedule overwrites it ~4×/day), and it cannot yet tell
-> a thermostat-driven stop from a turndown-driven one, which determines
-> whether its core intervention helps or actively hurts. Do not deploy this
-> expecting it to work yet.
+> questions are settled. **[REVIEW.md](REVIEW.md) documents known gaps.**
+> The headline ones, as of 2026-11-30:
+>
+> - **The core causal claim is still untested on hardware.** Stop causes are
+>   now classified (thermostat vs turndown) and the app refuses to act on an
+>   unclassified stop, but the live A/B/C experiment has not yet run on a day
+>   cold enough to produce heating demand.
+> - **The app does not own its actuator** — the reference installation's own
+>   Onecta setback schedule writes the same offset ~4×/day, and that setback
+>   turns out to *reduce* cycling, so it should be worked with, not replaced.
+> - **The reference house is 2.6× oversized** (97 W/K measured against a 6 kW
+>   unit), which bounds how much any control strategy can achieve. See
+>   [the thermal model](docs/house-model.md).
+>
+> Do not deploy this expecting it to work yet.
 
 ## What it does
 
@@ -93,6 +102,7 @@ Plus a full Lovelace view and live `input_number` setpoints — see [Configurati
 
 - **[How it works](docs/how-it-works.md)** — the mechanism, the reference house's ΔT/COP traces, the detector/live-wiring/replay design, and the safety bounds.
 - **[Configuration](docs/configuration.md)** — setup prerequisites, every `apps.yaml` key, the live-adjustable `input_number` setpoints, early-warning monitoring, and the Lovelace view.
+- **[The reference house: measured thermal model](docs/house-model.md)** — the measured heat loss coefficient, time constant and oversize factor, what they imply about how much cycling any control strategy can fix, and whether the setback earns its keep.
 - **[Evidence and benchmarks](docs/evidence.md)** — how this compares to other anti-cycling approaches, the backtest result, and references.
 - **[Testing](docs/testing.md)** — unit tests, the emoncms backtest, and the guarded live A/B/C curve-response QA experiment.
 - **[REVIEW.md](REVIEW.md)** — a critical review of this project's assumptions and known gaps, written to find holes rather than validate.
