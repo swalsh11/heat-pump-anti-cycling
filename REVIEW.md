@@ -471,30 +471,65 @@ is ESPAltherma's `Outlet PHE(R1T)` and `sensor.return_temp` is its
 sensor chain, two archives. Comparing them validates the pipeline, not the
 measurement.
 
-**2. The differential bias has been measured, without instruments.** When the
-circulation pump runs with the compressor off, no heat is being added, so flow
-and return must converge — any residual ΔT is the differential bias. Selecting
-samples with 20 W < total draw < 90 W (pump only), DHW inactive, and ≥3
-consecutive samples so the loop equalises:
+**2. Temperature sensing is sound; the flow rate is not.** A full
+cross-probe analysis was run (tool and detail:
+[heat-pump-foresight/docs/calibration.md](https://github.com/swalsh11/heat-pump-foresight/blob/main/docs/calibration.md)).
+The installation does have two genuinely independent chains — the
+ESPAltherma registers and a separate heat meter — so a real comparison is
+possible.
 
-| Window | Samples | Mean ΔT | Median ΔT | p25 | p75 |
-|---|---|---|---|---|---|
-| 45 days @ 300 s | 938 | +0.140 K | **+0.100 K** | +0.10 | +0.10 |
-| 2026-11-30 @ 60 s | 9 | +0.178 K | +0.200 K | +0.10 | +0.20 |
+Under the only valid condition (water circulating, compressor off, so both
+pairs see the same water), 2736 samples of 30-second data over 10 days:
 
-The flow probe reads **~0.10–0.14 K high relative to the return probe**, tightly
-enough (p25 = p75 over 938 samples) to be systematic. At a working ΔT of 3.3 K
-that means heat output is **over-reported by ~3–4%** — the opposite sign to the
-case study, and small.
+| Pair | Median | sd |
+|---|---|---|
+| esp flow − esp return | **+0.100 K** | 0.124 |
+| heat meter flow − return | **−0.006 K** | 0.425 |
+| hm flow − esp flow | −0.129 K | 0.276 |
+| hm return − esp return | −0.024 K | 0.150 |
 
-**This narrows the finding; it does not close it.** The pump-only method is
-blind to the three error sources capable of a large error: flow-rate error
-(linear and wholly unverified), load-dependent probe contact error (invisible
-at equilibrium, and precisely the mode that caused the case study's 60%
-error), and gain error at DHW temperatures. Full method, numbers and the
-template-layer correction — which belongs in Home Assistant, shared by both
-projects, not inside either app — are in
-[heat-pump-foresight/docs/calibration.md](https://github.com/swalsh11/heat-pump-foresight/blob/main/docs/calibration.md).
+**All four water probes agree within 0.13 K.** At a working ΔT of 4.4 K the
++0.10 K differential is a ~2% heat error. Temperature is not this system's
+problem, and the ~60% error mode from the case study is not present.
+
+A warning for anyone repeating this: compared while the water is *stagnant*,
+ESPAltherma shows a steady **+3.2 K** that never decays — which looks like a
+huge probe bias and is not one. Idle stretches of 121.5 h and 91.8 h were
+found, and even after five days with no heat input anywhere the ΔT swings
+1.55 → 3.40 K **on a diurnal cycle**. A fixed bias cannot vary with time of
+day; a real gradient driven by ambient and solar gain on the unit's casing
+does. `Outlet PHE(R1T)` sits inside the casing, `Inlet(R4T)` nearer ambient.
+There is no usable at-rest calibration here, and because heat is only
+computed while flow > 0, none of it reaches COP.
+
+**The flow rate is the real exposure.** The two sensors differ by a stable
+factor — ratio **1.212** over 14,108 samples, 1.223 pump-only, fit
+`hm = +0.010 + 1.2109 × esp` with R² = 0.971. Intercept ≈ 0 with slope 1.21
+is a pure **gain** error holding across 5–20 L/min. Note **(22/20)² =
+1.2100** against a measured 1.212: a velocity-measuring element configured
+for the wrong pipe bore reproduces this almost exactly, so configuration is
+the first thing to check, not the sensors.
+
+Consequence: instantaneous space-heating COP is **5.69** via the heat meter
+and **4.90** via ESPAltherma. On resolution (8236 distinct flow values vs 52;
+step 0.0002 vs 0.3 L/min), probe-pair matching (0.006 K vs 0.100 K) and
+Carnot plausibility (44–49% vs 37–42%, where a modern R32 monobloc at part
+load belongs at 45–50%), **the heat meter is the more likely correct one at
+roughly 70% confidence** — so this finding's headline figures probably stand
+as published. But it is not settled, and if the heat meter is the one in
+error then UA falls to ~83 W/K, design load to ~1.99 kW and the oversize
+factor *rises* to 3.0×, which strengthens finding 14 rather than weakening
+it.
+
+**Metrology is not control.** The heat meter has no path into the control
+loop; the Altherma acts on its own on-board sensors, which ESPAltherma reads.
+So the unit's ΔT and leaving-water control — and therefore the start/stop
+behaviour this whole project analyses — rest on temperature data good to
+0.10 K. This app's detector uses compressor frequency, operating mode and
+defrost state, none of which is affected. But if the *on-board flow sensor*
+is the inaccurate one, the unit's own heat-output figure and its pump-speed
+control inherit the 21% error, which is a control-side consequence worth
+resolving.
 
 **Recommended check**, mirroring the case study's method and cheap to do:
 peel back the lagging at the flow and return pipes near the unit, measure both
@@ -504,6 +539,59 @@ compressor is running steadily, and compare against `sensor.flow_temp` /
 known steady heat output the two must reconcile. Until that is done, every
 efficiency figure in this repository should be read as "as reported by the
 unit", not "measured".
+
+## 16. Analyses spanning more than one era compare different machines — CONFIRMED
+
+The installation has run **three** heat pumps since monitoring began: a 9 kW
+(Nov 2023 – Jan 2024), a 4.3 kW (Jan 2024 – ~Jul 2024), and the 6 kW
+EBLA06E3V3 in place since. Full treatment, with era boundaries, evidence and a
+load-matched comparison, in [docs/three-heat-pumps.md](docs/three-heat-pumps.md).
+
+Two consequences for this review.
+
+**The 2-year cycling trend produced earlier in this project is invalid.** It
+spans all three units and silently attributes hardware changes to weather or
+settings. It should not be cited.
+
+**This house is the site of the paper this project's premise comes from.**
+Domoney et al. (CATE 2024) stages 1–3 are the 9 kW, its radiator upgrade, and
+the downsizing to 4.3 kW. The 6 kW is a fourth change the paper never covered,
+and the control idea this app implements — raise flow temperature to break a
+low-ΔT cycling loop — is the paper's own "proposed but not implemented"
+suggestion, written against the 9 kW's behaviour, not the current machine's.
+
+Re-measured independently from the raw feeds, three-week mid-winter windows,
+60 s data, space heating only, load-matched by daily heat demand:
+
+| 20–30 kWh/day band | COP | runs/day | mean run | short % |
+|---|---|---|---|---|
+| 9 kW | **2.86** | 36.9 | 20.3 min | **46.2%** |
+| 4.3 kW | **4.97** | 16.1 | 28.3 min | **18.9%** |
+
+That independently confirms the paper's central result: right-sizing lifted COP
+74% and cut the short-run share by 60%, with no fabric change.
+
+In the only load band where the 4.3 kW and 6 kW overlap (30–40 kWh/day), they
+are **indistinguishable** — the 6 kW wins on COP in one winter and loses in the
+other, wins on short-run share in one and loses in the other, on 3–9 day
+samples.
+
+**The most useful result for this project**, though, is within the 6 kW era.
+At matched load (40–55 kWh/day), Jan 2025 gave COP 5.53 with 23.3% short runs
+and Jan 2026 gave 4.83 with 15.0% — identical hardware, and a spread as large
+as the entire 4.3-vs-6 kW difference. Whatever differed between those winters
+(curve, schedule, commissioning) mattered as much as 1.7 kW of nameplate
+capacity. **That is the strongest evidence this project has produced that
+control work on this house is worth doing at all**, and it partially offsets
+finding 14's argument that the problem is purely hardware.
+
+One discrepancy is unresolved: the paper reports 1.5 cycles/day and a
+68.2-minute mean cycle for stage 3, where re-measuring the same unit over the
+same period gives 17.8 runs/day at a 29.6-minute mean. Those cannot both be
+compressor starts — 1.5 × 68.2 min is ~7 kWh/day against 29.9 kWh measured —
+so the paper counts something else, and its cycle figures must not be compared
+directly with this repository's run counts. Its PR figures do compare sensibly
+(5.02 published vs 4.79–4.97 re-measured).
 
 ## 12. Minor
 

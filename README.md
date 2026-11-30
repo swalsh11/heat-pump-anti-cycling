@@ -112,6 +112,7 @@ Plus a full Lovelace view and live `input_number` setpoints — see [Configurati
 
 - **[How it works](docs/how-it-works.md)** — the mechanism, the reference house's ΔT/COP traces, the detector/live-wiring/replay design, and the safety bounds.
 - **[Configuration](docs/configuration.md)** — setup prerequisites, every `apps.yaml` key, the live-adjustable `input_number` setpoints, early-warning monitoring, and the Lovelace view.
+- **[Three heat pumps, one house](docs/three-heat-pumps.md)** — the reference installation has run a 9 kW, a 4.3 kW and the current 6 kW since monitoring began, making it a natural experiment on oversizing. Load-matched comparison, and why any multi-era analysis here is suspect.
 - **[The reference house: measured thermal model](docs/house-model.md)** — the measured heat loss coefficient, time constant and oversize factor, what they imply about how much cycling any control strategy can fix, and whether the setback earns its keep.
 - **[Evidence and benchmarks](docs/evidence.md)** — how this compares to other anti-cycling approaches, the backtest result, and references.
 - **[Testing](docs/testing.md)** — unit tests, the emoncms backtest, and the guarded live A/B/C curve-response QA experiment.
