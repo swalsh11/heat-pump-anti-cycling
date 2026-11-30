@@ -1,3 +1,5 @@
+> **Note (v0.4):** this is now a Home Assistant custom integration. Settings that used to live in `apps.yaml` or `input_number` helpers are now in the integration's **Configure** options. Sections below that mention AppDaemon describe the older v0.3 app.
+
 # Configuration
 
 ← back to [README](../README.md)
