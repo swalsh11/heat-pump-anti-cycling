@@ -545,3 +545,25 @@ def ratelimit_ok(remaining, floor: float, require_signal: bool = True) -> bool:
     if not _valid(remaining):
         return not require_signal
     return remaining >= floor
+
+
+
+def turndown_margin(ua_w_per_k: float, room_c: float, outdoor_c: float, gains_w: float,
+                    min_output_kw: float) -> dict:
+    """Can the compressor match the house's heat demand right now, or must it cycle?
+
+    demand = UA x (room - outdoor) - useful gains. Below the compressor's minimum modulated output the unit cannot
+    follow the load by modulating, so it runs at minimum and stops (a short cycle). All of this is observation: it does
+    not feed any decision.
+
+    Returns margin_kw (demand - minimum, negative = must cycle), duty (share of time at minimum needed, 0-1) and
+    turndown_outdoor_c (the outdoor temperature above which cycling is unavoidable at this room temperature)."""
+    ua = max(1.0, ua_w_per_k)
+    demand_kw = max(0.0, ua * (room_c - outdoor_c) - gains_w) / 1000.0
+    minimum = max(0.1, min_output_kw)
+    return {
+        "demand_kw": round(demand_kw, 2),
+        "margin_kw": round(demand_kw - minimum, 2),
+        "duty": round(min(1.0, demand_kw / minimum), 2),
+        "turndown_outdoor_c": round(room_c - (minimum * 1000.0 + gains_w) / ua, 1),
+    }

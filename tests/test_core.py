@@ -238,3 +238,13 @@ if __name__ == "__main__":
     test_bounded_at_max_offset()
     test_recovers_after_quiet_period()
     print("all tests passed")
+
+
+def test_turndown_margin():
+    from core import turndown_margin
+    m = turndown_margin(180.0, 20.0, 5.0, 650.0, 1.8)          # demand = 0.18*15 - 0.65 = 2.05 kW
+    assert m["demand_kw"] == 2.05 and m["margin_kw"] == 0.25 and m["duty"] == 1.0
+    mild = turndown_margin(180.0, 20.0, 12.0, 650.0, 1.8)      # demand 0.79 kW: well under the minimum
+    assert mild["margin_kw"] < 0 and 0.4 < mild["duty"] < 0.5
+    assert turndown_margin(180.0, 20.0, 25.0, 650.0, 1.8)["demand_kw"] == 0.0
+    assert abs(m["turndown_outdoor_c"] - (20.0 - 2450.0 / 180.0)) < 0.1     # about 6.4 C

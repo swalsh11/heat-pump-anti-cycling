@@ -19,8 +19,9 @@ from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers.event import async_track_state_change_event, async_track_time_interval
 from homeassistant.util import dt as dt_util
 
-from .const import CONF_ALTHERMA, CONF_OFFSET, CONF_RATELIMIT, ENTITY_DEFAULTS, OPTION_DEFAULTS
-from .core import (EV_INIT, EV_WRITE_FAILED, EXTERNAL_EVENTS, CoexistConfig, OffsetState,
+from .const import (CONF_ALTHERMA, CONF_GAINS_ENTITY, CONF_OFFSET, CONF_RATELIMIT, CONF_UA_ENTITY, ENTITY_DEFAULTS,
+                    OPTION_DEFAULTS)
+from .core import (turndown_margin, EV_INIT, EV_WRITE_FAILED, EXTERNAL_EVENTS, CoexistConfig, OffsetState,
                    ShortCycleDetector, actuation_block, observe_offset, plan_write, ratelimit_ok,
                    record_write)
 
@@ -54,6 +55,10 @@ class Guardian:
         o = {**OPTION_DEFAULTS, **options}
         e = {**ENTITY_DEFAULTS, **data}
         self.althe, self.offset_entity, self.ratelimit_entity = e[CONF_ALTHERMA], e[CONF_OFFSET], e[CONF_RATELIMIT]
+        self.ua_entity, self.gains_entity = e[CONF_UA_ENTITY], e[CONF_GAINS_ENTITY]
+        self.min_output_kw = float(o["min_output_kw"])
+        self.ua_prior = float(o["ua_prior_w_per_k"])
+        self.gains_default = float(o["gains_default_w"])
         self.dry_run: bool = bool(o["dry_run"])
         self.coexist: bool = bool(o["coexist_with_setback"])
         self.require_ratelimit_signal: bool = bool(o["require_ratelimit_signal"])
@@ -218,6 +223,30 @@ class Guardian:
                 if risk and not self._outdoor_was_risk:
                     _LOGGER.info("[MONITOR] outdoor temp in risk band: %sC", out)
                 self._outdoor_was_risk = risk
+        # Turndown margin: can the compressor match the demand, or must it cycle? (observation only)
+        try:
+            if self.use_onecta:
+                room = _f(self._attr(ONECTA_ROOM_CLIMATE, "current_temperature"))
+                out = _f(self._state(ONECTA_OUTDOOR_SENSOR))
+            else:
+                room = _f(self._attr(self.althe, ROOM_TEMP_ATTR))
+                out = _f(self._attr(self.althe, OUTDOOR_ATTR))
+            ua = _f(self._state(self.ua_entity))
+            ua_src = "heat-loss estimator" if ua is not None and 50 <= ua <= 600 else "prior"
+            if ua_src == "prior":
+                ua = self.ua_prior
+            gains = _f(self._state(self.gains_entity))
+            gains_src = "gains sensor" if gains is not None else "default"
+            if gains is None:
+                gains = self.gains_default
+            if room is not None and out is not None:
+                tm = turndown_margin(ua, room, out, gains, self.min_output_kw)
+                a.update({"turndown_margin_kw": tm["margin_kw"], "expected_demand_kw": tm["demand_kw"],
+                          "expected_min_duty": tm["duty"], "turndown_outdoor_c": tm["turndown_outdoor_c"],
+                          "heat_loss_used_w_per_k": round(ua, 1), "heat_loss_source": ua_src,
+                          "useful_gains_used_w": round(gains), "useful_gains_source": gains_src})
+        except Exception as ex:  # noqa: BLE001 - observation only; never break the guardian
+            _LOGGER.debug("turndown margin unavailable: %s", ex)
         return a
 
     # ------------------------------------------------------------------ actuation

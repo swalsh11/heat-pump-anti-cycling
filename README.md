@@ -95,6 +95,17 @@ Marketplace does not install apps, so it is now a custom integration and no long
    **Configure** options once you have watched it through a few real cycling episodes. Every threshold is also
    editable there (the old `apps.yaml` and `input_number` helpers are gone).
 
+## Turndown margin (observation only)
+
+The guardian also publishes whether the compressor can match the house's heat demand right now, as attributes on
+`sensor.anti_short_cycle_guardian`: `expected_demand_kw` (heat loss x (room - outdoor) - useful gains),
+`turndown_margin_kw` (demand minus the compressor's minimum output; negative means it must cycle), `expected_min_duty`
+(the share of time it must run at minimum) and `turndown_outdoor_c` (the outdoor temperature above which cycling is
+unavoidable). The heat loss comes from the [Heat Pump Foresight](https://github.com/swalsh11/heat-pump-foresight)
+estimator sensor when it exists (a starting value of 200 W/K that is refined from your data, after the method in the
+Protons for Breakfast posts on the heat transfer coefficient), and from the starting value otherwise; the gains come from the
+[Useful Gains](https://github.com/swalsh11/ha-useful-gains) sensor or a default. It does not influence any decision.
+
 ## What you get
 
 | Entity | What it's for |
