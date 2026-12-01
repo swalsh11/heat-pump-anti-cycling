@@ -32,6 +32,7 @@
           "min_offset_c": "Min nudge (K)",
           "adjustment_cooldown_hours": "Cooldown between adjustments (hours)",
           "recovery_quiet_hours": "Quiet hours before stepping back down",
+          "overshoot_turndown_k": "Count a stop as turndown when leaving water overshot setpoint by this much (K, 0 = off)",
           "post_dhw_blackout_minutes": "Ignore stops this long after a DHW charge (minutes)",
           "ratelimit_floor": "Skip writes below this many remaining Onecta calls",
           "monitor_room_gap": "Monitor room gap",

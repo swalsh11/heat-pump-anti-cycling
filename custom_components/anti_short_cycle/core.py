@@ -73,6 +73,15 @@ class ShortCycleDetector:
     # counting those stops creates a runaway.
     require_turndown_cause: bool = True
 
+    # Overshoot evidence. The unit stops itself when the leaving water runs
+    # this far above the weather-curve setpoint (minimum output > demand).
+    # Measured 2026-12-01: 10 short runs of 2-4 min, each ending with flow
+    # 1-1.5 K over setpoint while the room moved ~0.1 K - far too little for
+    # the room thermostat to have been the cause, yet the thermostat latch
+    # read it as the cause. When the water overshot by at least this much the
+    # stop is classed turndown whatever the thermostat reading. 0 disables.
+    overshoot_turndown_k: float = 0.8
+
     runs: deque = field(default_factory=deque)
     compressor_on_since: datetime | None = field(default=None, init=False)
     current_run_mode: str | None = field(default=None, init=False)
@@ -80,6 +89,7 @@ class ShortCycleDetector:
     current_run_dhw: bool = field(default=False, init=False)
     last_dhw_end: datetime | None = field(default=None, init=False)
     last_thermostat: bool | None = field(default=None, init=False)
+    recent_overshoot: deque = field(default_factory=lambda: deque(maxlen=2), init=False)
     last_adjustment: datetime | None = field(default=None, init=False)
     # In setback-coexistence mode `offset` is the app's NUDGE (a delta on top
     # of whatever the external schedule has set), not an absolute entity value.
@@ -136,15 +146,21 @@ class ShortCycleDetector:
         to stop - nothing to do with turndown. If it is still calling for heat
         and the compressor stopped anyway, the unit decided it could not turn
         down any further, which is the case this app addresses."""
+        if (self.overshoot_turndown_k > 0 and self.recent_overshoot
+                and max(self.recent_overshoot) >= self.overshoot_turndown_k):
+            return CAUSE_TURNDOWN
         if self.last_thermostat is None:
             return CAUSE_UNKNOWN
         return CAUSE_THERMOSTAT if not self.last_thermostat else CAUSE_TURNDOWN
 
     def on_freq_sample(self, now: datetime, freq: float, mode: str | None,
                        outdoor: float | None, defrost: bool = False,
-                       thermostat: bool | None = None):
+                       thermostat: bool | None = None,
+                       overshoot_k: float | None = None):
         if thermostat is not None:
             self.last_thermostat = thermostat
+        if freq > 0 and overshoot_k is not None:
+            self.recent_overshoot.append(overshoot_k)
 
         is_on = freq > 0
         was_on = self.compressor_on_since is not None
@@ -182,6 +198,7 @@ class ShortCycleDetector:
             return
 
         cause = self._classify_stop()
+        self.recent_overshoot.clear()
         is_short = duration_min <= self.short_run_minutes
         counted = is_short and (
             cause == CAUSE_TURNDOWN or not self.require_turndown_cause

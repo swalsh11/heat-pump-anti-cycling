@@ -31,6 +31,8 @@ FREQ_ATTR = "INV frequency 1 (rps)"
 MODE_ATTR = "I/U operation mode"
 OUTDOOR_ATTR = "Outdoor air temp."
 DEFROST_ATTR = "Defrost Operation"
+LWT_ATTR = "Outlet PHE(R1T)"
+LW_SETPOINT_ATTR = "LW setpoint (main)"
 ROOM_TEMP_ATTR = "Indoor ambient temp (R1T)"
 ROOM_SETPOINT_ATTR = "Room Setpoint"
 THERMOSTAT_ATTR = "Thermostat ON/OFF"
@@ -78,7 +80,8 @@ class Guardian:
             adjustment_cooldown_hours=float(o["adjustment_cooldown_hours"]),
             recovery_quiet_hours=float(o["recovery_quiet_hours"]),
             post_dhw_blackout_minutes=float(o["post_dhw_blackout_minutes"]),
-            require_turndown_cause=bool(o["require_turndown_cause"]))
+            require_turndown_cause=bool(o["require_turndown_cause"]),
+            overshoot_turndown_k=float(o.get("overshoot_turndown_k", OPTION_DEFAULTS["overshoot_turndown_k"])))
         self.coexist_cfg = CoexistConfig()
         self.offset_state = OffsetState()
         self._applied = 0
@@ -180,7 +183,9 @@ class Guardian:
         if self.coexist:
             self._refresh_offset()
         prev_last = self.detector.last_adjustment
-        self.detector.on_freq_sample(now, freq, mode, outdoor, defrost, thermostat)
+        lwt, lws = _f(new.attributes.get(LWT_ATTR)), _f(new.attributes.get(LW_SETPOINT_ATTR))
+        overshoot = (lwt - lws) if lwt is not None and lws is not None else None
+        self.detector.on_freq_sample(now, freq, mode, outdoor, defrost, thermostat, overshoot)
         new_decisions = self.detector.decisions[self._applied:]
         self._applied = len(self.detector.decisions)
         self._publish()

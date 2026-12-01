@@ -222,6 +222,35 @@ def test_recovers_after_quiet_period():
     print("ok: recovers_after_quiet_period")
 
 
+def overshoot_run(detector, start_min, duration_min, overshoot, thermostat=False):
+    for mins, freq in ((start_min, 50), (start_min + duration_min - 1, 50), (start_min + duration_min, 0)):
+        detector.on_freq_sample(T0 + timedelta(minutes=mins), freq, "Heating", 5.0,
+                                thermostat=thermostat, overshoot_k=overshoot)
+
+
+def test_overshoot_stop_is_turndown_despite_thermostat_reading():
+    """2026-12-01 field data: 3-min runs ending with the water 1-1.5 K over
+    setpoint while the room moved 0.1 K were latched as thermostat stops."""
+    d = ShortCycleDetector(short_run_threshold=4, rolling_window_hours=3)
+    for i in range(4):
+        overshoot_run(d, i * 15, 3, overshoot=1.3, thermostat=False)
+    assert d.cause_counts()[CAUSE_TURNDOWN] == 4
+    assert d.short_count() == 4
+    print("ok: overshoot_stop_is_turndown")
+
+
+def test_small_overshoot_keeps_thermostat_label_and_can_be_disabled():
+    d = ShortCycleDetector(short_run_threshold=4, rolling_window_hours=3)
+    for i in range(4):
+        overshoot_run(d, i * 15, 3, overshoot=0.2, thermostat=False)
+    assert d.cause_counts()[CAUSE_THERMOSTAT] == 4 and d.short_count() == 0
+    d2 = ShortCycleDetector(short_run_threshold=4, rolling_window_hours=3, overshoot_turndown_k=0)
+    for i in range(4):
+        overshoot_run(d2, i * 15, 3, overshoot=2.0, thermostat=False)
+    assert d2.cause_counts()[CAUSE_THERMOSTAT] == 4
+    print("ok: small_or_disabled_overshoot")
+
+
 if __name__ == "__main__":
     test_no_action_below_threshold()
     test_raises_above_threshold()
@@ -235,6 +264,8 @@ if __name__ == "__main__":
     test_unknown_cause_fails_closed()
     test_require_turndown_cause_can_be_disabled()
     test_turndown_stops_are_classified()
+    test_overshoot_stop_is_turndown_despite_thermostat_reading()
+    test_small_overshoot_keeps_thermostat_label_and_can_be_disabled()
     test_bounded_at_max_offset()
     test_recovers_after_quiet_period()
     print("all tests passed")

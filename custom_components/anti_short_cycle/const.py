@@ -12,6 +12,7 @@ OPTION_DEFAULTS = {
     "dry_run": True,
     "coexist_with_setback": True,
     "require_turndown_cause": True,
+    "overshoot_turndown_k": 0.8,
     "require_ratelimit_signal": True,
     "short_run_minutes": 5.0,
     "rolling_window_hours": 3.0,
