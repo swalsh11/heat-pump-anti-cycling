@@ -9,12 +9,13 @@ from homeassistant.core import HomeAssistant
 from .const import DOMAIN
 from .guardian import Guardian
 
-PLATFORMS = ["sensor"]
+PLATFORMS = ["sensor", "select"]
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     g = Guardian(hass, dict(entry.data), dict(entry.options))
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = g
+    await g.async_load()
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     g.start()
     entry.async_on_unload(entry.add_update_listener(_reload))

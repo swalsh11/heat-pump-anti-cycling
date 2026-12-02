@@ -11,6 +11,7 @@ sensor and log show what it WOULD do. See REVIEW.md for known gaps.
 from __future__ import annotations
 
 import logging
+import time
 from datetime import timedelta
 from typing import Any, Callable
 
@@ -21,6 +22,7 @@ from homeassistant.util import dt as dt_util
 
 from .const import (CONF_ALTHERMA, CONF_GAINS_ENTITY, CONF_OFFSET, CONF_RATELIMIT, CONF_UA_ENTITY, ENTITY_DEFAULTS,
                     OPTION_DEFAULTS)
+from .learn import OutcomeLearner, MODE_LOCKED
 from .core import (turndown_margin, EV_INIT, EV_WRITE_FAILED, EXTERNAL_EVENTS, CoexistConfig, OffsetState,
                    ShortCycleDetector, actuation_block, observe_offset, plan_write, ratelimit_ok,
                    record_write)
@@ -68,6 +70,7 @@ class Guardian:
         self.monitor_room_gap = bool(o["monitor_room_gap"])
         self.monitor_outdoor = bool(o["monitor_outdoor_temp"])
         self.use_onecta = bool(o["use_onecta_source"])
+        self.auto_lock_opt = bool(o.get("auto_lock_learning", False))
         self.room_gap_risk_c = float(o["room_gap_risk_c"])
         self.outdoor_low = float(o["outdoor_risk_low_c"])
         self.outdoor_high = float(o["outdoor_risk_high_c"])
@@ -94,6 +97,11 @@ class Guardian:
         self.attributes: dict = {}
         self._cb: Callable[[], None] | None = None
         self._unsubs: list = []
+        self.learner = OutcomeLearner(auto_lock=bool(o.get("auto_lock_learning", False)))
+        self.notify_service = str(o.get("notify_service") or "").strip()
+        self._seen_runs: set = set()
+        self._last_save = 0.0
+        self._store = None
 
     # ------------------------------------------------------------------ lifecycle
     def start(self) -> None:
@@ -110,10 +118,80 @@ class Guardian:
         _LOGGER.info("started: dry_run=%s coexist=%s threshold=%s/%sh", self.dry_run, self.coexist,
                      self.detector.short_run_threshold, self.detector.rolling_window_hours)
 
+    async def async_load(self) -> None:
+        from homeassistant.helpers.storage import Store
+        self._store = Store(self.hass, 1, "anti_short_cycle_learning")
+        saved = await self._store.async_load()
+        if saved:
+            self.learner.load_dict(saved)
+            self.learner.auto_lock = bool(self.auto_lock_opt)
+
     def stop(self) -> None:
         for u in self._unsubs:
             u()
         self._unsubs.clear()
+        if self._store is not None:
+            self.hass.async_create_task(self._store.async_save(self.learner.to_dict()))
+
+    # ------------------------------------------------------------------ learning
+    def _effective_offset(self) -> float:
+        base = self.offset_state.baseline if self.coexist and self.offset_state.baseline is not None else 0.0
+        return round(base + self.detector.offset, 1)
+
+    def _learn_tick(self) -> None:
+        now = self._now()
+        out = self._warn_attrs.get("outdoor_temp_c")
+        if self.detector.current_run_dhw or self.detector._in_post_dhw_blackout(now):
+            return
+        self.learner.tick(MONITOR_INTERVAL.total_seconds() / 3600.0, out, self._effective_offset())
+        self._flush_learning()
+
+    def _learn_runs(self) -> None:
+        for r in self.detector.runs:
+            if r.end in self._seen_runs:
+                continue
+            self._seen_runs.add(r.end)
+            if r.counted:
+                self.learner.short(r.outdoor, self._effective_offset())
+        if len(self._seen_runs) > 500:
+            self._seen_runs = {r.end for r in self.detector.runs}
+
+    def _flush_learning(self) -> None:
+        events = self.learner.pop_events()
+        for ev in events:
+            self.hass.async_create_task(self._notify_event(ev))
+        if self._store is not None and (events or time.monotonic() - self._last_save > 600):
+            self._last_save = time.monotonic()
+            self.hass.async_create_task(self._store.async_save(self.learner.to_dict()))
+
+    async def _notify_event(self, ev: dict) -> None:
+        msgs = {
+            "converged": ("Guardian has learned its offsets",
+                          "Enough hours at each outdoor band: the best offset per band is stable. Set select.anti_short_cycle_learning_mode to 'locked' to freeze it."),
+            "locked": ("Guardian learning locked", "The learned offset table is frozen and now watched for divergence."),
+            "diverged": ("Guardian learning has DIVERGED",
+                         "Short cycling since the lock is well above what the learned table predicts. The house or the settings changed. Set the learning mode back to 'learn' to re-learn."),
+        }
+        title, body = msgs.get(ev["kind"], ("Guardian learning event", ev["kind"]))
+        body = f"{body} ({ev.get('bands', 0)} bands, {ev.get('hours', 0)} h exposure)"
+        try:
+            await self.hass.services.async_call("persistent_notification", "create",
+                                                {"title": title, "message": body,
+                                                 "notification_id": f"asc_learning_{ev['kind']}"})
+            svc = self.notify_service
+            if svc.startswith("notify.") and "." in svc:
+                dom, name = svc.split(".", 1)
+                await self.hass.services.async_call(dom, name, {"title": title, "message": body})
+        except Exception as ex:  # noqa: BLE001
+            _LOGGER.warning("learning notification failed: %s", ex)
+
+    def set_learning_mode(self, mode: str) -> None:
+        if mode == MODE_LOCKED:
+            self.learner.lock()
+        else:
+            self.learner.unlock()
+        self._flush_learning()
+        self._publish()
 
     def set_update_callback(self, cb: Callable[[], None]) -> None:
         self._cb = cb
@@ -186,6 +264,7 @@ class Guardian:
         lwt, lws = _f(new.attributes.get(LWT_ATTR)), _f(new.attributes.get(LW_SETPOINT_ATTR))
         overshoot = (lwt - lws) if lwt is not None and lws is not None else None
         self.detector.on_freq_sample(now, freq, mode, outdoor, defrost, thermostat, overshoot)
+        self._learn_runs()
         new_decisions = self.detector.decisions[self._applied:]
         self._applied = len(self.detector.decisions)
         self._publish()
@@ -201,6 +280,7 @@ class Guardian:
         self.detector.note_conditions(self._attr(self.althe, MODE_ATTR),
                                       self._attr(self.althe, DEFROST_ATTR) == "ON", self._read_thermostat())
         self._warn_attrs = self._early_warnings()
+        self._learn_tick()
         self._publish()
 
     def _early_warnings(self) -> dict:
@@ -313,6 +393,8 @@ class Guardian:
             "current_offset": round(d.offset, 1), "coexist_with_setback": self.coexist,
             "baseline_offset": round(base, 1) if base is not None else None, "backoff": backoff,
             "last_adjustment": d.last_adjustment.isoformat() if d.last_adjustment else "none yet",
+            "learning_mode": self.learner.mode, "learning_status": self.learner.status,
+            "learning": self.learner.summary(self._warn_attrs.get("outdoor_temp_c")),
             "note": self.note, **self._warn_attrs, **self.extra}
         if self._cb:
             self._cb()

@@ -13,6 +13,8 @@ OPTION_DEFAULTS = {
     "coexist_with_setback": True,
     "require_turndown_cause": True,
     "overshoot_turndown_k": 0.8,
+    "auto_lock_learning": False,
+    "notify_service": "",
     "require_ratelimit_signal": True,
     "short_run_minutes": 5.0,
     "rolling_window_hours": 3.0,

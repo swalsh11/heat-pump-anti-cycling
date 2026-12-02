@@ -84,5 +84,7 @@ def test_dry_run_never_writes_and_publishes_status():
 
 def test_source_only_writes_via_climate_set_temperature():
     src = (PKG / "guardian.py").read_text()
-    assert src.count("async_call(") == 1
-    assert '"climate", "set_temperature"' in src
+    # the only actuator call is the climate write; the rest are notifications
+    assert src.count('"climate", "set_temperature"') == 1
+    assert src.count("async_call(") == 3        # climate write, persistent_notification, optional user notify service
+    assert '"persistent_notification", "create"' in src

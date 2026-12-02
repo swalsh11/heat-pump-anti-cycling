@@ -8,9 +8,10 @@ from homeassistant.helpers import selector
 
 from .const import CONF_ALTHERMA, CONF_OFFSET, CONF_RATELIMIT, DOMAIN, ENTITY_DEFAULTS, OPTION_DEFAULTS
 
-BOOLS = ("dry_run", "coexist_with_setback", "require_turndown_cause", "require_ratelimit_signal",
+BOOLS = ("auto_lock_learning", "dry_run", "coexist_with_setback", "require_turndown_cause", "require_ratelimit_signal",
          "monitor_room_gap", "monitor_outdoor_temp", "use_onecta_source")
 INTS = ("short_run_threshold", "ratelimit_floor")
+STRS = ("notify_service",)
 
 
 def _num(v):
@@ -22,7 +23,10 @@ def _options_schema(cur: dict) -> vol.Schema:
     fields = {}
     for k, default in OPTION_DEFAULTS.items():
         d = merged[k]
-        fields[vol.Required(k, default=d)] = bool if k in BOOLS else _num(default)
+        if k in STRS:
+            fields[vol.Optional(k, description={"suggested_value": d})] = selector.TextSelector()
+        else:
+            fields[vol.Required(k, default=d)] = bool if k in BOOLS else _num(default)
     return vol.Schema(fields)
 
 
