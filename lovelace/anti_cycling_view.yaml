@@ -101,7 +101,7 @@ cards:
     refresh_interval: 0
   - type: markdown
     content: >
-      Built by [heat-pump-anti-cycling](https://github.com/swalsh11/heat-pump-anti-cycling)
+      Built by [heat-pump-guardian](https://github.com/swalsh11/heat-pump-guardian)
       — detects short-cycling live (ESPAltherma) and nudges the weather-comp
       curve offset (Onecta) in bounded, cooldown-gated steps. Still in
       **dry run** until manually confirmed safe for your house - see the repo

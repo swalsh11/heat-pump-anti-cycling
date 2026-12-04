@@ -4,10 +4,10 @@
   "codeowners": ["@swalsh11"],
   "config_flow": true,
   "dependencies": [],
-  "documentation": "https://github.com/swalsh11/heat-pump-anti-cycling",
+  "documentation": "https://github.com/swalsh11/heat-pump-guardian",
   "integration_type": "service",
   "iot_class": "calculated",
-  "issue_tracker": "https://github.com/swalsh11/heat-pump-anti-cycling/issues",
+  "issue_tracker": "https://github.com/swalsh11/heat-pump-guardian/issues",
   "requirements": [],
   "version": "1.4.0"
 }

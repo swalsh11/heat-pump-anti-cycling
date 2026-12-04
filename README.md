@@ -88,7 +88,7 @@ anything:
 Requires Home Assistant 2026.11 or newer (built-in Marketplace). It was an AppDaemon app up to v0.3; the
 Marketplace does not install apps, so it is now a custom integration and no longer needs AppDaemon.
 
-1. Settings → Marketplace → **Add from link**, enter `swalsh11/heat-pump-anti-cycling`, then **Install** and restart Home Assistant.
+1. Settings → Marketplace → **Add from link**, enter `swalsh11/heat-pump-guardian`, then **Install** and restart Home Assistant.
 2. Settings → Devices & services → **Add integration** → *Anti Short-Cycle Guardian*. Confirm the three entities
    (ESPAltherma sensor, leaving-water-offset climate entity, Onecta rate-limit sensor).
 3. It starts in **dry run**: it only logs and reports what it would do. Turn dry run off in the integration's
