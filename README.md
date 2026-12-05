@@ -1,6 +1,7 @@
 # 🛡️ Anti Short-Cycle Guardian
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Status: alpha](https://img.shields.io/badge/status-alpha-orange.svg)](#)
 [![Marketplace](https://img.shields.io/badge/Home%20Assistant-Marketplace-41BDF5.svg)](https://www.home-assistant.io/integrations/marketplace/)
 
 
@@ -33,11 +34,11 @@ curve (leaving-water offset) to stop it — automatically, in safe, bounded, rat
 > signal, which has no Onecta equivalent (see [the benchmark section](docs/evidence.md)'s note on
 > why Onecta alone can't drive detection).
 
-> ## ⚠️ Status: in development — not production ready
+> ## ⚠️ Status: alpha (v1.5.0-alpha.1) — not production ready
 >
-> This is an active research project, not a finished integration. It is
-> currently running in `dry_run` on its only installation while open design
-> questions are settled. **[REVIEW.md](REVIEW.md) documents known gaps.**
+> This is an alpha release of an active research project. It installs and runs as a Home Assistant
+> integration, defaults to `dry_run` (it only logs what it would do) and is tested on a single installation
+> while open design questions are settled. Expect breaking changes between alpha releases. **[REVIEW.md](REVIEW.md) documents known gaps.**
 > The headline ones, as of 2026-11-30:
 >
 > - **The core causal claim is still untested on hardware.** Stop causes are
