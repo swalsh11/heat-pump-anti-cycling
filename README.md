@@ -119,6 +119,7 @@ Plus a full Lovelace view and live `input_number` setpoints — see [Configurati
 
 - **[How it works](docs/how-it-works.md)** — the mechanism, the reference house's ΔT/COP traces, the detector/live-wiring/replay design, and the safety bounds.
 - **[Field notes: curve, setback and modulation](docs/field-notes-curve-and-setback.md)** — measured effect of a lower curve, shallow vs deep setback and the Madoka offset on short cycling (Nov 2026).
+- **[Design performance curve](docs/design-performance.md)** — the unit's manufacturer capacity/COP curve (ecodesign data) and how the installed unit measures against it.
 - **[Configuration](docs/configuration.md)** — setup prerequisites, every `apps.yaml` key, the live-adjustable `input_number` setpoints, early-warning monitoring, and the Lovelace view.
 - **[Three heat pumps, one house](docs/three-heat-pumps.md)** — the reference installation has run a 9 kW, a 4.3 kW and the current 6 kW since monitoring began, making it a natural experiment on oversizing. Load-matched comparison, and why any multi-era analysis here is suspect.
 - **[The reference house: measured thermal model](docs/house-model.md)** — the measured heat loss coefficient, time constant and oversize factor, what they imply about how much cycling any control strategy can fix, and whether the setback earns its keep.
