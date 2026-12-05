@@ -12,6 +12,7 @@ BOOLS = ("auto_lock_learning", "dry_run", "coexist_with_setback", "require_turnd
          "monitor_room_gap", "monitor_outdoor_temp", "use_onecta_source")
 INTS = ("short_run_threshold", "ratelimit_floor")
 STRS = ("notify_service",)
+MULTILINE = ("design_json",)
 
 
 def _num(v):
@@ -23,7 +24,10 @@ def _options_schema(cur: dict) -> vol.Schema:
     fields = {}
     for k, default in OPTION_DEFAULTS.items():
         d = merged[k]
-        if k in STRS:
+        if k in MULTILINE:
+            fields[vol.Optional(k, description={"suggested_value": d})] = selector.TextSelector(
+                selector.TextSelectorConfig(multiline=True))
+        elif k in STRS:
             fields[vol.Optional(k, description={"suggested_value": d})] = selector.TextSelector()
         else:
             fields[vol.Required(k, default=d)] = bool if k in BOOLS else _num(default)
@@ -59,5 +63,15 @@ class GuardianConfigFlow(ConfigFlow, domain=DOMAIN):
 class GuardianOptionsFlow(OptionsFlow):
     async def async_step_init(self, user_input=None):
         if user_input is not None:
+            txt = (user_input.get("design_json") or "").strip()
+            if txt:
+                from . import design_curve
+                try:
+                    design_curve.parse_json(txt)
+                except design_curve.DesignDataError as ex:
+                    return self.async_show_form(step_id="init", data_schema=_options_schema(user_input),
+                                                errors={"base": "bad_design"}, description_placeholders={"error": str(ex)})
+            user_input["design_json"] = txt
             return self.async_create_entry(data=_clean(user_input))
-        return self.async_show_form(step_id="init", data_schema=_options_schema(dict(self.config_entry.options)))
+        return self.async_show_form(step_id="init", data_schema=_options_schema(dict(self.config_entry.options)),
+                                    description_placeholders={"error": ""})

@@ -42,9 +42,13 @@
           "use_onecta_source": "Read monitors from Onecta instead of ESPAltherma",
           "room_gap_risk_c": "Room gap risk threshold (K)",
           "outdoor_risk_low_c": "Outdoor risk band low (C)",
-          "outdoor_risk_high_c": "Outdoor risk band high (C)"
+          "outdoor_risk_high_c": "Outdoor risk band high (C)",
+          "design_json": "Design data: ecodesign JSON (optional; replaces min_output_kw with the declared part-load output)"
         }
       }
+    },
+    "error": {
+      "bad_design": "Could not read the design data: {error}"
     }
   }
 }

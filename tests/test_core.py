@@ -279,3 +279,24 @@ def test_turndown_margin():
     assert mild["margin_kw"] < 0 and 0.4 < mild["duty"] < 0.5
     assert turndown_margin(180.0, 20.0, 25.0, 650.0, 1.8)["demand_kw"] == 0.0
     assert abs(m["turndown_outdoor_c"] - (20.0 - 2450.0 / 180.0)) < 0.1     # about 6.4 C
+
+
+def test_design_curve_loader_and_floor():
+    import json, pathlib
+    import design_curve as dc
+    from core import turndown_margin
+    txt = (pathlib.Path(__file__).resolve().parents[1] / "docs" / "data" / "ebla06e3v3_ecodesign.json").read_text()
+    c = dc.parse_json(txt)
+    assert c.max_kw > 6 and not c.estimated_w55
+    dc.set_active(c)
+    floor = dc.min_output_kw(8.0)
+    assert 3.0 <= floor <= 3.5
+    m = turndown_margin(180.0, 20.0, 8.0, 650.0, floor)    # demand 1.51 kW, well under the declared floor
+    assert m["margin_kw"] < -1.5 and m["turndown_outdoor_c"] < 8.0
+    for bad in ("{", "{}", json.dumps({"points": {"W35": {}}})):
+        try:
+            dc.parse_json(bad)
+            assert False
+        except dc.DesignDataError:
+            pass
+    dc.set_active(None)

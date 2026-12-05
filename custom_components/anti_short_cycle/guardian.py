@@ -22,6 +22,7 @@ from homeassistant.util import dt as dt_util
 
 from .const import (CONF_ALTHERMA, CONF_GAINS_ENTITY, CONF_OFFSET, CONF_RATELIMIT, CONF_UA_ENTITY, ENTITY_DEFAULTS,
                     OPTION_DEFAULTS)
+from . import design_curve
 from .learn import OutcomeLearner, MODE_LOCKED
 from .core import (turndown_margin, EV_INIT, EV_WRITE_FAILED, EXTERNAL_EVENTS, CoexistConfig, OffsetState,
                    ShortCycleDetector, actuation_block, observe_offset, plan_write, ratelimit_ok,
@@ -61,6 +62,8 @@ class Guardian:
         self.althe, self.offset_entity, self.ratelimit_entity = e[CONF_ALTHERMA], e[CONF_OFFSET], e[CONF_RATELIMIT]
         self.ua_entity, self.gains_entity = e[CONF_UA_ENTITY], e[CONF_GAINS_ENTITY]
         self.min_output_kw = float(o["min_output_kw"])
+        self.design_json = str(o.get("design_json") or "").strip()
+        self.design_status = "none (using min_output_kw)"
         self.ua_prior = float(o["ua_prior_w_per_k"])
         self.gains_default = float(o["gains_default_w"])
         self.dry_run: bool = bool(o["dry_run"])
@@ -120,6 +123,20 @@ class Guardian:
 
     async def async_load(self) -> None:
         from homeassistant.helpers.storage import Store
+        if self.design_json:
+            try:
+                c = design_curve.set_active(design_curve.parse_json(self.design_json))
+                self.design_status = f"user: {c.name} (Configure > Design data)"
+            except design_curve.DesignDataError as ex:
+                design_curve.set_active(None)
+                _LOGGER.warning("design data ignored: %s", ex)
+        else:
+            st = await self.hass.async_add_executor_job(
+                design_curve.load_user_file, self.hass.config.path("anti_short_cycle", "ecodesign.json"))
+            if st.startswith("user file"):
+                self.design_status = st
+            elif "ignored" in st:
+                _LOGGER.warning("design data: %s", st)
         self._store = Store(self.hass, 1, "anti_short_cycle_learning")
         saved = await self._store.async_load()
         if saved:
@@ -325,7 +342,13 @@ class Guardian:
             if gains is None:
                 gains = self.gains_default
             if room is not None and out is not None:
-                tm = turndown_margin(ua, room, out, gains, self.min_output_kw)
+                # with user/ecodesign data the turndown floor follows the unit's declared part-load output
+                has_design = self.design_status.startswith("user")
+                floor_kw = design_curve.min_output_kw(out) if has_design else self.min_output_kw
+                tm = turndown_margin(ua, room, out, gains, floor_kw)
+                a.update({"min_output_used_kw": round(floor_kw, 2),
+                          "min_output_source": "design data" if has_design else "min_output_kw option",
+                          "design_data": self.design_status})
                 a.update({"turndown_margin_kw": tm["margin_kw"], "expected_demand_kw": tm["demand_kw"],
                           "expected_min_duty": tm["duty"], "turndown_outdoor_c": tm["turndown_outdoor_c"],
                           "heat_loss_used_w_per_k": round(ua, 1), "heat_loss_source": ua_src,

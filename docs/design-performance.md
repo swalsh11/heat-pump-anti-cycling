@@ -52,3 +52,15 @@ Design values interpolated at the measured outdoor and mean flow temperature in 
 - Turndown margin: demand below the part-load capacity (about 3.2-3.3 kW at 7-12 °C) means the unit will cycle.
 - To measure your own installation against the curve, run `design_compare.py` from
   [heat-pump-cycling](https://github.com/swalsh11/heat-pump-cycling).
+
+## Loading your own unit's data
+
+The guardian's turndown-margin sensor attributes (`turndown_margin_kw`, `expected_min_duty`, `turndown_outdoor_c`) compare the house's expected demand with the compressor's minimum output. By default that minimum is the `min_output_kw` option (1.8 kW), which is a guess. With ecodesign data the floor comes from the unit's declared part-load capacity at the current outdoor temperature (about 3.2-3.9 kW for the EBLA06E3V3). This is observation only: it does not change any decision or write.
+
+1. Find your unit's EN 14825 / EU 811/2013 data sheet (installer PDF, EPREL, product register): Pdh (kW) and COPd at Tj = -7, +2, +7, +12 C for 35 C flow and, ideally, 55 C flow (Average climate).
+2. Copy `docs/data/ebla06e3v3_ecodesign.json`, replace the numbers (keep the `points` -> `W35`/`W55` -> `"<outdoor C>"` -> `pdh_kw`, `cop` shape). W55 may be omitted: it is then estimated as 0.65 x the W35 COP.
+3. Either paste the JSON into **Configure > Design data** or save it as `<HA config>/anti_short_cycle/ecodesign.json` and reload the integration.
+4. Check the sensor attributes: `min_output_source` should read `design data`, and `min_output_used_kw` shows the floor in use.
+
+Validation: at least 4 outdoor temperatures, spanning one at or below 0 C and one at or above 7 C; `pdh_kw` 0.3-60; `cop` 1-12. An invalid pasted entry is rejected in the form with the reason; an invalid file is ignored (logged) and `min_output_kw` stays in use.
+
